@@ -517,3 +517,114 @@ Return ONLY valid JSON: {\"jobs\": [{\"title\": \"...\", \"company\": \"...\", \
         })
         .collect())
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SingleExtractedJob {
+    pub title: String,
+    pub company: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+pub async fn extract_single_job_only(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    url: &str,
+    source_hint: &str,
+    raw_text: &str,
+) -> Result<SingleExtractedJob, String> {
+    let system_prompt = "Extract ONE real job posting from the provided webpage text or copied job listing. \
+CRITICAL RULES: \
+1. NEVER use em-dash (U+2014) or en-dash (U+2013). Use standard hyphen (-) or commas. \
+2. Keep description thorough: include Key Responsibilities, Qualifications/Skills, and work mode if present, formatted cleanly with newlines and hyphen bullets. \
+3. Skip navigation bars, cookies banners, and related job recommendations. \
+Return ONLY valid JSON: {\"title\":\"...\",\"company\":\"...\",\"location\":\"...\",\"description\":\"...\"}.";
+
+    let user_prompt = format!(
+        "URL: {url}\nPORTAL: {source_hint}\n\nTEXT:\n{}",
+        raw_text.chars().take(15000).collect::<String>()
+    );
+
+    let val = call_gemini_json(client, api_key, model, system_prompt, &user_prompt, 0.1).await?;
+    let mut parsed = serde_json::from_value::<SingleExtractedJob>(val)
+        .map_err(|e| format!("Gagal memparsing detail lowongan dari Gemini: {e}"))?;
+    if parsed.location.trim().is_empty() {
+        parsed.location = "Indonesia".to_string();
+    }
+    Ok(parsed)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractedAndScoredJob {
+    pub title: String,
+    pub company: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub match_score: i32,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub recommended_language: String,
+    #[serde(default)]
+    pub strengths: Vec<String>,
+    #[serde(default)]
+    pub gaps: Vec<String>,
+    #[serde(default)]
+    pub interview_tips: Vec<String>,
+}
+
+pub async fn extract_and_score_single_job(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    profile: &Value,
+    url: &str,
+    source_hint: &str,
+    raw_text: &str,
+) -> Result<ExtractedAndScoredJob, String> {
+    let system_prompt = "You are a senior Indonesian tech and data career advisor. \
+From the provided job webpage text or pasted job listing, extract the single primary job posting AND evaluate how well the candidate matches it strictly based on master_profile.json. \
+CRITICAL RULES: \
+1. NEVER use em-dash (U+2014) or en-dash (U+2013) anywhere. Use standard hyphen (-) or commas instead. \
+2. NEVER fabricate metrics, tools, or experience not in master_profile.json. \
+3. Keep description clean and complete (Key Responsibilities + Qualifications + work mode), ignoring navbar/footer/related-jobs noise. \
+4. Write strengths, gaps, and interview_tips in concise, natural Indonesian. \
+Return ONLY valid JSON with exact keys: \
+title (string), company (string), location (string), description (string), \
+match_score (integer 0-100), category (string), verdict (Sangat Cocok | Cocok | Cukup Cocok | Kurang Cocok), \
+recommended_language (id | en), strengths (array of 3-4 strings), gaps (array of 2-3 strings), interview_tips (array of 3 strings).";
+
+    let user_prompt = format!(
+        "MASTER PROFILE:\n{}\n\nJOB URL: {}\nPORTAL: {}\n\nRAW PAGE / PASTED TEXT:\n{}",
+        serde_json::to_string(profile).unwrap_or_default(),
+        url,
+        source_hint,
+        raw_text.chars().take(15000).collect::<String>()
+    );
+
+    let val = call_gemini_json(client, api_key, model, system_prompt, &user_prompt, 0.2).await?;
+    let mut parsed = serde_json::from_value::<ExtractedAndScoredJob>(val)
+        .map_err(|e| format!("Format hasil ekstrak & skor Gemini tidak sesuai: {e}"))?;
+    if parsed.location.trim().is_empty() {
+        parsed.location = "Indonesia".to_string();
+    }
+    if parsed.category.trim().is_empty() {
+        parsed.category = "Lainnya".to_string();
+    }
+    if parsed.verdict.trim().is_empty() {
+        parsed.verdict = "Perlu Dicek".to_string();
+    }
+    if !matches!(parsed.recommended_language.as_str(), "id" | "en") {
+        parsed.recommended_language = "id".to_string();
+    }
+    parsed.match_score = parsed.match_score.clamp(0, 100);
+    Ok(parsed)
+}

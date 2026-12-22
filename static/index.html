@@ -408,11 +408,49 @@
     .toast.show { display: block; }
     .toast.error { background: #b91c1c; }
 
+    .quick-link-bar {
+      max-width: 1460px;
+      margin: 0 auto 14px;
+      padding: 12px 16px;
+      background: linear-gradient(90deg, #eff6ff 0%, #ffffff 55%);
+      border: 1px solid #bfdbfe;
+      border-radius: 11px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .quick-link-bar .ql-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--navy);
+      white-space: nowrap;
+    }
+    .quick-link-bar input[type="url"] {
+      flex: 1;
+      min-width: 240px;
+      padding: 9px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 13px;
+      background: #fff;
+    }
+    .quick-link-bar select {
+      width: auto;
+      padding: 9px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 12.5px;
+      background: #fff;
+    }
+
     @media (max-width: 960px) {
       .kpi-grid { grid-template-columns: repeat(2, 1fr); }
       .workspace { grid-template-columns: 1fr; }
       .two-col { grid-template-columns: 1fr; }
       .job-list, .detail-body { max-height: none; }
+      .quick-link-bar input[type="url"] { min-width: 100%; }
     }
   </style>
 </head>
@@ -461,6 +499,17 @@
     <div class="kpi-card"><div class="kpi-label">Interview / Offer</div><div class="kpi-value" id="kpiInt">0</div></div>
   </section>
 
+  <section class="quick-link-bar">
+    <span class="ql-label">Generate Cepat dari Link:</span>
+    <input id="quickJobUrl" type="url" placeholder="Tempel link lowongan (JobStreet, LinkedIn, Glints, Kalibrr, Dealls, Karir perusahaan)..." onkeydown="if(event.key==='Enter') runQuickLinkGenerate()" />
+    <select id="quickJobLang" aria-label="Bahasa CV">
+      <option value="id">CV Indonesia</option>
+      <option value="en">CV Inggris</option>
+      <option value="both">ID + EN</option>
+    </select>
+    <button id="btnQuickGen" class="btn-primary" onclick="runQuickLinkGenerate()">Ambil &amp; Generate CV + CL</button>
+  </section>
+
   <main class="workspace">
     <!-- Left Column: Job Queue -->
     <section class="panel">
@@ -495,11 +544,49 @@
       </div>
       <div class="modal-body">
         <div class="modal-tabs">
-          <button id="tabSingleBtn" class="tab active" onclick="switchAddTab('single')">Input 1 Lowongan</button>
-          <button id="tabBulkBtn" class="tab" onclick="switchAddTab('bulk')">Ekstrak Banyak dari Email / Halaman Job Alert</button>
+          <button id="tabUrlBtn" class="tab active" onclick="switchAddTab('url')">Dari Link (1 Klik)</button>
+          <button id="tabSingleBtn" class="tab" onclick="switchAddTab('single')">Input Manual</button>
+          <button id="tabBulkBtn" class="tab" onclick="switchAddTab('bulk')">Ekstrak Banyak (Job Alert)</button>
         </div>
 
-        <div id="addSinglePane">
+        <div id="addUrlPane">
+          <div class="field-group">
+            <label>Link Halaman Lowongan (URL) *</label>
+            <input id="inLinkUrl" type="url" placeholder="https://www.linkedin.com/jobs/view/... atau https://id.jobstreet.com/id/job/..." />
+            <div class="field-hint">Mendukung LinkedIn, JobStreet, Glints, Kalibrr, Dealls, Remotive, dan halaman karir perusahaan. Otomatis membaca detail lowongan, menghitung skor, dan membuat paket CV + Cover Letter.</div>
+          </div>
+          <div id="linkBlockedNotice" class="info-card" style="display:none; background:#fff7ed; border-color:#fdba74; color:#9a3412; font-size:12.5px; margin-bottom:12px;"></div>
+          <div style="margin-bottom:10px;">
+            <button type="button" class="btn-outline btn-sm" onclick="toggleLinkFallback()">Portal memblokir akses server / wajib login? Tempel teks halaman (opsional)</button>
+          </div>
+          <div id="linkFallbackWrap" class="field-group" style="display:none;">
+            <label>Tempel Teks Halaman Lowongan (Ctrl+A lalu Ctrl+C dari browser)</label>
+            <textarea id="inLinkFallbackText" rows="6" placeholder="Tempel seluruh isi halaman lowongan di sini. Tidak perlu isi Judul/Perusahaan manual, Gemini akan mengekstrak semuanya otomatis..."></textarea>
+          </div>
+          <div class="info-card" style="background:#eff6ff; border-color:#bfdbfe; display:flex; flex-direction:column; gap:8px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin:0; font-size:13px; color:var(--navy);">
+              <input id="inLinkAutoGen" type="checkbox" checked style="width:16px; height:16px;" />
+              <strong>Langsung buatkan paket CV + Cover Letter (PDF) otomatis</strong>
+            </label>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span style="font-size:12px; color:#334155;">Bahasa CV &amp; Cover Letter:</span>
+              <select id="inLinkLang" class="field" style="width:auto; padding:5px 9px; font-size:12.5px;">
+                <option value="id">Bahasa Indonesia (ATS + Corporate + Cover Letter)</option>
+                <option value="en">Bahasa Inggris (ATS + Corporate + Cover Letter)</option>
+                <option value="both">Keduanya (ID + EN Lengkap)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div id="addSinglePane" style="display:none;">
+          <div class="field-group">
+            <label>Link Lowongan (URL - Opsional)</label>
+            <div style="display:flex; gap:8px;">
+              <input id="inUrl" type="url" placeholder="https://id.jobstreet.com/..." style="flex:1;" />
+              <button type="button" id="btnParseManualUrl" class="btn-outline btn-sm" style="white-space:nowrap;" onclick="fillManualFromUrl()">Tarik Info dari Link</button>
+            </div>
+          </div>
           <div class="field-group">
             <label>Judul Posisi *</label>
             <input id="inTitle" type="text" placeholder="Contoh: Data Analyst / IT Business Analyst" />
@@ -516,6 +603,7 @@
                 <option>LinkedIn</option>
                 <option>Glints</option>
                 <option>Kalibrr</option>
+                <option>Dealls</option>
                 <option>Karir / Website Resmi</option>
                 <option>Lainnya</option>
               </select>
@@ -524,10 +612,6 @@
               <label>Lokasi</label>
               <input id="inLocation" type="text" placeholder="Jakarta (Hybrid) / Remote" />
             </div>
-          </div>
-          <div class="field-group">
-            <label>Link Lowongan (URL)</label>
-            <input id="inUrl" type="url" placeholder="https://id.jobstreet.com/..." />
           </div>
           <div class="field-group">
             <label>Deskripsi Pekerjaan &amp; Kualifikasi (Copy-Paste JD)</label>
@@ -783,17 +867,25 @@
       let res;
       try {
         res = await fetch(path, {
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
           ...opts,
         });
       } catch (netErr) {
-        throw new Error('Tidak dapat terhubung ke server lokal (127.0.0.1:8080). Pastikan run_dashboard.bat sedang berjalan lalu refresh.');
+        throw new Error(isCloudMode
+          ? 'Tidak dapat terhubung ke server. Periksa koneksi internet lalu coba lagi.'
+          : 'Tidak dapat terhubung ke server lokal (127.0.0.1:8080). Pastikan run_dashboard.bat sedang berjalan lalu refresh.');
       }
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 && !path.startsWith('/api/auth/')) {
         document.getElementById('loginOverlay').classList.add('show');
       }
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) {
+        const err = new Error(data.error || `HTTP ${res.status}`);
+        err.status = res.status;
+        err.data = data;
+        throw err;
+      }
       return data;
     }
 
@@ -1152,20 +1244,126 @@
       }
     }
 
-    function openAddModal() {
-      switchAddTab('single');
+    function openAddModal(defaultTab = 'url') {
+      document.getElementById('linkBlockedNotice').style.display = 'none';
+      switchAddTab(defaultTab);
+      openModal('addModal');
+    }
+
+    function toggleLinkFallback(forceShow = null) {
+      const wrap = document.getElementById('linkFallbackWrap');
+      const show = forceShow !== null ? forceShow : (wrap.style.display === 'none');
+      wrap.style.display = show ? 'block' : 'none';
+      if (show) {
+        setTimeout(() => document.getElementById('inLinkFallbackText').focus(), 50);
+      }
+    }
+
+    function openBlockedLinkFallback(url, lang, errMsg) {
+      document.getElementById('inLinkUrl').value = url || '';
+      document.getElementById('inLinkLang').value = lang || 'id';
+      document.getElementById('inLinkAutoGen').checked = true;
+      const notice = document.getElementById('linkBlockedNotice');
+      notice.textContent = errMsg;
+      notice.style.display = 'block';
+      switchAddTab('url');
+      toggleLinkFallback(true);
       openModal('addModal');
     }
 
     function switchAddTab(mode) {
       addMode = mode;
+      document.getElementById('tabUrlBtn').classList.toggle('active', mode === 'url');
       document.getElementById('tabSingleBtn').classList.toggle('active', mode === 'single');
       document.getElementById('tabBulkBtn').classList.toggle('active', mode === 'bulk');
+      document.getElementById('addUrlPane').style.display = mode === 'url' ? 'block' : 'none';
       document.getElementById('addSinglePane').style.display = mode === 'single' ? 'block' : 'none';
       document.getElementById('addBulkPane').style.display = mode === 'bulk' ? 'block' : 'none';
-      document.getElementById('btnSubmitAdd').textContent = mode === 'single'
-        ? 'Simpan & Hitung Skor AI'
-        : 'Ekstrak Semua Lowongan dengan AI';
+      document.getElementById('btnSubmitAdd').textContent = mode === 'url'
+        ? 'Ambil Link & Generate CV + CL'
+        : (mode === 'single' ? 'Simpan & Hitung Skor AI' : 'Ekstrak Semua Lowongan dengan AI');
+    }
+
+    async function runQuickLinkGenerate() {
+      const urlEl = document.getElementById('quickJobUrl');
+      const url = (urlEl.value || '').trim();
+      const lang = document.getElementById('quickJobLang').value || 'id';
+      if (!url) {
+        toast('Tempel link lowongan terlebih dahulu.', true);
+        urlEl.focus();
+        return;
+      }
+      const btn = document.getElementById('btnQuickGen');
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '1/2 Membaca link...';
+      try {
+        const res = await api('/api/jobs/from-url', {
+          method: 'POST',
+          body: JSON.stringify({ url })
+        });
+        selectedId = res.job.id;
+        urlEl.value = '';
+        await loadJobs(true);
+        btn.textContent = '2/2 Membuat CV & CL PDF...';
+        try {
+          await api(`/api/jobs/${res.job.id}/generate`, {
+            method: 'POST',
+            body: JSON.stringify({ language: lang })
+          });
+          await loadJobs(true);
+          toast(`Selesai! Paket CV + Cover Letter untuk "${res.job.title}" siap di-preview.`);
+        } catch (genErr) {
+          toast('Lowongan tersimpan, namun generate PDF gagal: ' + genErr.message, true);
+        }
+      } catch (e) {
+        if (e.data && e.data.blocked) {
+          openBlockedLinkFallback(e.data.url || url, lang, e.message);
+          toast('Portal memblokir akses otomatis. Tempel teks halamannya untuk lanjut 1 klik.', true);
+        } else {
+          toast(e.message, true);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+
+    async function fillManualFromUrl() {
+      const url = (document.getElementById('inUrl').value || '').trim();
+      if (!url) {
+        toast('Isi Link Lowongan terlebih dahulu.', true);
+        return;
+      }
+      const btn = document.getElementById('btnParseManualUrl');
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Mengambil...';
+      try {
+        const res = await api('/api/jobs/parse-url', {
+          method: 'POST',
+          body: JSON.stringify({ url })
+        });
+        if (res.title) document.getElementById('inTitle').value = res.title;
+        if (res.company) document.getElementById('inCompany').value = res.company;
+        if (res.location) document.getElementById('inLocation').value = res.location;
+        if (res.url) document.getElementById('inUrl').value = res.url;
+        if (res.description) document.getElementById('inDesc').value = res.description;
+        if (res.source) {
+          const sel = document.getElementById('inSource');
+          const match = Array.from(sel.options).find(o => o.value.toLowerCase() === res.source.toLowerCase());
+          if (match) sel.value = match.value;
+        }
+        toast('Info lowongan berhasil ditarik dari link!');
+      } catch (e) {
+        if (e.data && e.data.blocked) {
+          openBlockedLinkFallback(e.data.url || url, document.getElementById('inAutoLang').value, e.message);
+        }
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
     }
 
     async function submitAddJob() {
@@ -1174,7 +1372,47 @@
       const oldText = btn.textContent;
       btn.textContent = 'Memproses...';
       try {
-        if (addMode === 'single') {
+        if (addMode === 'url') {
+          const url = (document.getElementById('inLinkUrl').value || '').trim();
+          const fallback_text = (document.getElementById('inLinkFallbackText').value || '').trim();
+          const autoGen = document.getElementById('inLinkAutoGen').checked;
+          const autoLang = document.getElementById('inLinkLang').value;
+          btn.textContent = fallback_text ? '1/2 Mengekstrak teks & hitung skor...' : '1/2 Membaca halaman link...';
+          let res;
+          try {
+            res = await api('/api/jobs/from-url', {
+              method: 'POST',
+              body: JSON.stringify({ url, fallback_text })
+            });
+          } catch (err) {
+            if (err.data && err.data.blocked) {
+              const notice = document.getElementById('linkBlockedNotice');
+              notice.textContent = err.message;
+              notice.style.display = 'block';
+              toggleLinkFallback(true);
+            }
+            throw err;
+          }
+          selectedId = res.job.id;
+          document.getElementById('inLinkUrl').value = '';
+          document.getElementById('inLinkFallbackText').value = '';
+          document.getElementById('linkBlockedNotice').style.display = 'none';
+          document.getElementById('linkFallbackWrap').style.display = 'none';
+          if (autoGen) {
+            btn.textContent = '2/2 Membuat CV & Cover Letter PDF...';
+            try {
+              await api(`/api/jobs/${res.job.id}/generate`, {
+                method: 'POST',
+                body: JSON.stringify({ language: autoLang })
+              });
+              toast(`Berhasil! Lowongan "${res.job.title}" disimpan & paket CV + Cover Letter PDF siap!`);
+            } catch (genErr) {
+              toast('Lowongan tersimpan! Generate otomatis dilewati: ' + genErr.message, true);
+            }
+          } else {
+            toast('Lowongan berhasil diambil dari link dan dinilai.');
+          }
+        } else if (addMode === 'single') {
           const payload = {
             title: document.getElementById('inTitle').value,
             company: document.getElementById('inCompany').value,

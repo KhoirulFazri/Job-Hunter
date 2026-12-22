@@ -4,6 +4,7 @@ mod gemini;
 mod handlers;
 mod neon;
 mod renderer;
+mod url_extract;
 
 use axum::{
     extract::DefaultBodyLimit,
@@ -64,6 +65,8 @@ async fn main() {
         )
         .route("/api/import-bundle", post(handlers::import_bundle))
         .route("/api/jobs", get(handlers::list_jobs).post(handlers::create_job))
+        .route("/api/jobs/parse-url", post(handlers::parse_job_url))
+        .route("/api/jobs/from-url", post(handlers::create_job_from_url))
         .route("/api/jobs/bulk-extract", post(handlers::bulk_extract_jobs))
         .route(
             "/api/jobs/:id",

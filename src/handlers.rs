@@ -4,10 +4,12 @@ use crate::fetcher::{
     fetch_from_serpapi,
 };
 use crate::gemini::{
-    extract_jobs_from_text, generate_tailored_content, heuristic_score_job, list_available_models,
-    sanitize_no_dashes, score_job,
+    extract_and_score_single_job, extract_jobs_from_text, extract_single_job_only,
+    generate_tailored_content, heuristic_score_job, list_available_models, sanitize_no_dashes,
+    score_job,
 };
 use crate::renderer::{build_application_package_sync, list_application_files, slugify, AppFileEntry};
+use crate::url_extract::{detect_source_from_url, fetch_and_parse_job_url, FetchJobError};
 use axum::{
     extract::{Path as AxumPath, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -996,6 +998,341 @@ pub async fn bulk_extract_jobs(
 
     let added = insert_and_score_many(&state, extracted).await?;
     Ok(Json(json!({ "added_count": added.len(), "jobs": added })))
+}
+
+#[derive(Deserialize)]
+pub struct ParseUrlReq {
+    pub url: String,
+}
+
+fn blocked_err(source: &str, url: &str, reason: &str) -> ApiError {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({
+            "error": format!(
+                "{reason} Silakan buka link {source} di browser kamu, tekan Ctrl+A lalu Ctrl+C, lalu tempel teksnya di kotak 'Tempel Teks Halaman' di bawah (tidak perlu isi form manual)."
+            ),
+            "blocked": true,
+            "source": source,
+            "url": url
+        })),
+    )
+}
+
+pub async fn parse_job_url(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ParseUrlReq>,
+) -> Result<Json<Value>, ApiError> {
+    let settings = state
+        .store
+        .get_settings()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let mut parsed = match fetch_and_parse_job_url(&req.url).await {
+        Ok(p) => p,
+        Err(FetchJobError::InvalidUrl(e)) => return Err(err_resp(StatusCode::BAD_REQUEST, e)),
+        Err(FetchJobError::Blocked {
+            source,
+            url,
+            reason,
+        }) => return Err(blocked_err(&source, &url, &reason)),
+        Err(FetchJobError::Network(e)) => return Err(err_resp(StatusCode::BAD_GATEWAY, e)),
+    };
+
+    if parsed.method == "html-text" && !settings.gemini_api_key.trim().is_empty() {
+        if let Ok(ai) = extract_single_job_only(
+            &state.http,
+            &settings.gemini_api_key,
+            &settings.gemini_model,
+            &parsed.url,
+            &parsed.source,
+            &parsed.raw_text,
+        )
+        .await
+        {
+            if !ai.title.trim().is_empty() {
+                parsed.title = sanitize_no_dashes(ai.title.trim());
+            }
+            if !ai.company.trim().is_empty() {
+                parsed.company = sanitize_no_dashes(ai.company.trim());
+            }
+            if !ai.location.trim().is_empty() {
+                parsed.location = sanitize_no_dashes(ai.location.trim());
+            }
+            if !ai.description.trim().is_empty() {
+                parsed.description = sanitize_no_dashes(ai.description.trim());
+            }
+            parsed.method = "html-ai".to_string();
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "url": parsed.url,
+        "source": parsed.source,
+        "title": parsed.title,
+        "company": parsed.company,
+        "location": parsed.location,
+        "description": parsed.description,
+        "method": parsed.method
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateFromUrlReq {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub fallback_text: String,
+}
+
+pub async fn create_job_from_url(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateFromUrlReq>,
+) -> Result<Json<Value>, ApiError> {
+    let url_trimmed = req.url.trim();
+    let fallback_trimmed = req.fallback_text.trim();
+
+    if url_trimmed.is_empty() && fallback_trimmed.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Masukkan link lowongan atau tempel teks lowongan terlebih dahulu.",
+        ));
+    }
+
+    let profile = state
+        .store
+        .load_master_profile()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let settings = state
+        .store
+        .get_settings()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let ts = now_iso();
+    let mut job = Job {
+        id: 0,
+        title: String::new(),
+        company: String::new(),
+        location: "Indonesia".to_string(),
+        source: if url_trimmed.is_empty() {
+            "Manual".to_string()
+        } else {
+            detect_source_from_url(url_trimmed)
+        },
+        url: url_trimmed.to_string(),
+        description: String::new(),
+        status: "new".to_string(),
+        match_score: None,
+        category: "Lainnya".to_string(),
+        verdict: "Belum Dinilai".to_string(),
+        recommended_language: "id".to_string(),
+        strengths: Vec::new(),
+        gaps: Vec::new(),
+        interview_tips: Vec::new(),
+        folder_slug: String::new(),
+        short_pitch: String::new(),
+        notes: String::new(),
+        created_at: ts.clone(),
+        updated_at: ts,
+    };
+
+    let method: String;
+
+    if !fallback_trimmed.is_empty() {
+        if settings.gemini_api_key.trim().is_empty() {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "GEMINI_API_KEY belum diisi di Pengaturan untuk mengekstrak teks halaman secara otomatis.",
+            ));
+        }
+        let ai = extract_and_score_single_job(
+            &state.http,
+            &settings.gemini_api_key,
+            &settings.gemini_model,
+            &profile,
+            url_trimmed,
+            &job.source,
+            fallback_trimmed,
+        )
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e))?;
+
+        if ai.title.trim().is_empty() || ai.company.trim().is_empty() {
+            return Err(err_resp(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Judul posisi atau nama perusahaan tidak ditemukan pada teks yang ditempel. Pastikan seluruh deskripsi lowongan ikut tersalin.",
+            ));
+        }
+
+        job.title = sanitize_no_dashes(ai.title.trim());
+        job.company = sanitize_no_dashes(ai.company.trim());
+        job.location = sanitize_no_dashes(ai.location.trim());
+        job.description = sanitize_no_dashes(ai.description.trim());
+        job.match_score = Some(ai.match_score);
+        job.category = sanitize_no_dashes(&ai.category);
+        job.verdict = sanitize_no_dashes(&ai.verdict);
+        job.recommended_language = ai.recommended_language;
+        job.strengths = ai.strengths;
+        job.gaps = ai.gaps;
+        job.interview_tips = ai.interview_tips;
+        method = "pasted-text-ai".to_string();
+    } else {
+        let parsed = match fetch_and_parse_job_url(url_trimmed).await {
+            Ok(p) => p,
+            Err(FetchJobError::InvalidUrl(e)) => return Err(err_resp(StatusCode::BAD_REQUEST, e)),
+            Err(FetchJobError::Blocked {
+                source,
+                url,
+                reason,
+            }) => return Err(blocked_err(&source, &url, &reason)),
+            Err(FetchJobError::Network(e)) => return Err(err_resp(StatusCode::BAD_GATEWAY, e)),
+        };
+
+        job.url = parsed.url.clone();
+        job.source = parsed.source.clone();
+
+        if matches!(parsed.method.as_str(), "json-ld" | "linkedin-guest") {
+            job.title = sanitize_no_dashes(parsed.title.trim());
+            job.company = sanitize_no_dashes(parsed.company.trim());
+            job.location = sanitize_no_dashes(parsed.location.trim());
+            job.description = sanitize_no_dashes(parsed.description.trim());
+            if let Ok(scored) = score_job(
+                &state.http,
+                &settings.gemini_api_key,
+                &settings.gemini_model,
+                &profile,
+                &job,
+            )
+            .await
+            {
+                job.match_score = Some(scored.match_score);
+                job.category = scored.category;
+                job.verdict = scored.verdict;
+                job.recommended_language = scored.recommended_language;
+                job.strengths = scored.strengths;
+                job.gaps = scored.gaps;
+                job.interview_tips = scored.interview_tips;
+            }
+            method = parsed.method;
+        } else if !settings.gemini_api_key.trim().is_empty() {
+            let ai = extract_and_score_single_job(
+                &state.http,
+                &settings.gemini_api_key,
+                &settings.gemini_model,
+                &profile,
+                &parsed.url,
+                &parsed.source,
+                &parsed.raw_text,
+            )
+            .await
+            .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e))?;
+
+            if ai.title.trim().is_empty() || ai.company.trim().is_empty() {
+                return Err(blocked_err(
+                    &parsed.source,
+                    &parsed.url,
+                    "Detail lowongan pada halaman tidak terbaca lengkap oleh server (kemungkinan dirender dinamis di browser).",
+                ));
+            }
+            job.title = sanitize_no_dashes(ai.title.trim());
+            job.company = sanitize_no_dashes(ai.company.trim());
+            job.location = sanitize_no_dashes(ai.location.trim());
+            job.description = sanitize_no_dashes(ai.description.trim());
+            job.match_score = Some(ai.match_score);
+            job.category = sanitize_no_dashes(&ai.category);
+            job.verdict = sanitize_no_dashes(&ai.verdict);
+            job.recommended_language = ai.recommended_language;
+            job.strengths = ai.strengths;
+            job.gaps = ai.gaps;
+            job.interview_tips = ai.interview_tips;
+            method = "html-ai".to_string();
+        } else {
+            if parsed.title.trim().is_empty() {
+                return Err(blocked_err(
+                    &parsed.source,
+                    &parsed.url,
+                    "Judul lowongan tidak ditemukan otomatis dan GEMINI_API_KEY belum diisi.",
+                ));
+            }
+            job.title = sanitize_no_dashes(parsed.title.trim());
+            job.company = if parsed.company.trim().is_empty() {
+                parsed.source.clone()
+            } else {
+                sanitize_no_dashes(parsed.company.trim())
+            };
+            job.location = sanitize_no_dashes(parsed.location.trim());
+            job.description = sanitize_no_dashes(parsed.description.trim());
+            let scored = heuristic_score_job(&job);
+            job.match_score = Some(scored.match_score);
+            job.category = scored.category;
+            job.verdict = scored.verdict;
+            job.recommended_language = scored.recommended_language;
+            job.strengths = scored.strengths;
+            job.gaps = scored.gaps;
+            job.interview_tips = scored.interview_tips;
+            method = "html-meta".to_string();
+        }
+    }
+
+    job.folder_slug = slugify(&format!("{}-{}", job.company, job.title));
+
+    let existing = state
+        .store
+        .list_jobs()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let matched_existing = existing.into_iter().find(|e| {
+        (!job.url.is_empty() && !e.url.is_empty() && e.url.trim().eq_ignore_ascii_case(job.url.trim()))
+            || (e.title.trim().eq_ignore_ascii_case(job.title.trim())
+                && e.company.trim().eq_ignore_ascii_case(job.company.trim()))
+    });
+
+    let (saved, deduplicated) = if let Some(mut prev) = matched_existing {
+        prev.title = job.title;
+        prev.company = job.company;
+        prev.location = job.location;
+        prev.source = job.source;
+        if !job.url.is_empty() {
+            prev.url = job.url;
+        }
+        if !job.description.is_empty() {
+            prev.description = job.description;
+        }
+        if job.match_score.is_some() {
+            prev.match_score = job.match_score;
+            prev.category = job.category;
+            prev.verdict = job.verdict;
+            prev.recommended_language = job.recommended_language;
+            prev.strengths = job.strengths;
+            prev.gaps = job.gaps;
+            prev.interview_tips = job.interview_tips;
+        }
+        prev.updated_at = now_iso();
+        state
+            .store
+            .update_job(&prev)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        (prev, true)
+    } else {
+        let inserted = state
+            .store
+            .insert_job(job)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        (inserted, false)
+    };
+
+    Ok(Json(json!({
+        "job": saved,
+        "method": method,
+        "deduplicated": deduplicated
+    })))
 }
 
 #[derive(Deserialize)]
