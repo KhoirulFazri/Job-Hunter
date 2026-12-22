@@ -16,8 +16,8 @@ Aplikasi web lokal berbasis **Rust (`axum` + `tokio` + `reqwest`)** dan **Gemini
 
 1. Salin `master/master_profile.example.json` menjadi `master/master_profile.json` dan isi profil Anda (opsional: simpan pas foto 3x4 sebagai `master/photo.jpg` untuk CV Corporate).
 2. Buka menu **Pengaturan (API Key)** di pojok kanan atas dashboard.
-3. Masukkan **Gemini API Key** (bisa dibuat gratis di `https://aistudio.google.com/apikey`).
-4. *(Opsional)* Jika ingin memakai fitur **Cari Lowongan Otomatis** lintas platform (LinkedIn, JobStreet, Glints, Kalibrr), masukkan **SerpApi Key** (Google Jobs) atau **JSearch RapidAPI Key**.
+3. Masukkan **Gemini API Key** (bisa dibuat gratis di `https://aistudio.google.com/apikey`). Key ini sudah cukup untuk scoring, generate CV/Cover Letter, **dan** fitur **Cari Lowongan Otomatis (Gemini Google Search)** tanpa perlu SerpApi.
+4. *(Opsional)* Tersedia juga sumber tambahan **Remotive** (gratis tanpa API key untuk kerja Remote), **JSearch (RapidAPI)**, dan **SerpApi**.
 5. Klik **Simpan Pengaturan**.
 
 ## Fitur Utama
@@ -34,6 +34,18 @@ Aplikasi web lokal berbasis **Rust (`axum` + `tokio` + `reqwest`)** dan **Gemini
   - Preview PDF langsung di browser, salin teks Cover Letter ringkas, lalu klik **ACC**, **Submitted**, **Interview**, **Offer**, atau **Skip**.
 - **Integrasi Chat Antigravity:**
   - Tiap lowongan punya tombol **Salin Prompt untuk Chat Antigravity** jika kamu ingin paket CV + Cover Letter dibuatkan langsung lewat chat Antigravity.
+
+## Deploy Online ke Vercel + Neon Postgres
+
+Aplikasi ini mendukung mode cloud (HP & Laptop) lewat **`Dockerfile.vercel`** + **Neon Postgres** (penyimpanan lowongan, profil, pas foto, dan PDF tersimpan permanen di Postgres) + proteksi login password (`APP_PASSWORD`).
+
+1. Import repo GitHub ini ke **Vercel** (Vercel otomatis mendeteksi `Dockerfile.vercel`).
+2. Tambahkan integrasi **Neon Postgres** di Vercel Marketplace (`vercel install neon`) sehingga `DATABASE_URL` otomatis terpasang.
+3. Tambahkan Environment Variables di Vercel Project Settings:
+   - `APP_PASSWORD`: password pribadi kamu untuk login ke dashboard.
+   - `GEMINI_API_KEY`: API key dari Google AI Studio.
+   - `GEMINI_MODEL`: `gemini-4-hydrogen` (opsional, default sudah `gemini-4-hydrogen`).
+4. Setelah live, buka URL Vercel -> login dengan `APP_PASSWORD` -> buka menu **Profil & Foto** untuk mengupload `master_profile.json` dan `photo.jpg` kamu ke Neon Postgres.
 
 ## Struktur Folder
 

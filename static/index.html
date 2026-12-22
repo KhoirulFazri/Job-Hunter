@@ -58,6 +58,21 @@
     .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
     .brand small { font-size: 11.5px; color: #cbd5e1; display: block; }
     .topbar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .login-overlay {
+      position: fixed; inset: 0; background: linear-gradient(135deg, #0f2a4a 0%, #1e3a5f 100%);
+      display: none; align-items: center; justify-content: center; padding: 20px; z-index: 300;
+    }
+    .login-overlay.show { display: flex; }
+    .login-card {
+      background: #fff; border-radius: 14px; padding: 26px 24px; width: 100%; max-width: 390px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.3);
+    }
+    .login-card h2 { color: var(--navy); font-size: 19px; margin-bottom: 6px; }
+    .login-card p { color: var(--muted); font-size: 13px; margin-bottom: 16px; line-height: 1.45; }
+    .photo-preview {
+      width: 84px; height: 110px; border: 1px solid var(--border); border-radius: 6px;
+      object-fit: cover; background: #f8fafc; display: block;
+    }
 
     /* Buttons */
     button, .btn {
@@ -408,15 +423,30 @@
       <div class="brand-logo">JH</div>
       <div>
         <h1>Job Hunter Dashboard</h1>
-        <small>Rust Engine + Gemini AI | Human-in-the-Loop ACC &amp; CV Generator</small>
+        <small id="engineSubtitle">Rust Engine + Gemini AI | Human-in-the-Loop ACC &amp; CV Generator</small>
       </div>
     </div>
     <div class="topbar-actions">
       <button class="btn-primary" onclick="openAddModal()">+ Tambah Lowongan</button>
       <button class="btn-ghost" onclick="openFetchModal()">Cari Lowongan Otomatis</button>
+      <button class="btn-ghost" onclick="openProfileModal()">Profil &amp; Foto</button>
       <button class="btn-ghost" onclick="openSettingsModal()">Pengaturan (API Key)</button>
+      <button id="btnLogout" class="btn-ghost" style="display:none;" onclick="doLogout()">Keluar</button>
     </div>
   </header>
+
+  <div id="loginOverlay" class="login-overlay">
+    <div class="login-card">
+      <h2>Login Job Hunter Pribadi</h2>
+      <p>Masukkan password aplikasi (<code>APP_PASSWORD</code>) untuk membuka dashboard, master profile, dan paket CV kamu.</p>
+      <div class="field-group">
+        <label>Password</label>
+        <input id="loginPassword" type="password" placeholder="Masukkan password..." onkeydown="if(event.key==='Enter') doLogin()" />
+      </div>
+      <div id="loginErr" style="color:var(--red); font-size:12.5px; margin-bottom:10px; display:none;"></div>
+      <button id="btnLogin" class="btn-navy" style="width:100%; justify-content:center; padding:10px;" onclick="doLogin()">Masuk ke Dashboard</button>
+    </div>
+  </div>
 
   <div id="apiKeyBanner" class="banner">
     <span><strong>Mode Offline:</strong> GEMINI_API_KEY belum diisi. Masukkan API key dari Google AI Studio agar skor AI mendalam dan generate CV + Cover Letter otomatis aktif.</span>
@@ -554,12 +584,15 @@
       </div>
       <div class="modal-body">
         <div class="field-group">
-          <label>Agregator Lowongan</label>
+          <label>Sumber Pencarian Lowongan</label>
           <select id="fetchProvider" class="field">
-            <option value="serpapi">SerpApi - Google Jobs (LinkedIn, JobStreet, Glints, Kalibrr)</option>
-            <option value="jsearch">JSearch - RapidAPI (Multi-Platform)</option>
+            <option value="free_multi">Multi-Source Gratis (Remotive + Jobicy + Himalayas - 0 API Key!)</option>
+            <option value="remotive">Remotive saja (Gratis, Kerja Remote, 0 API Key)</option>
+            <option value="jsearch">JSearch - RapidAPI (LinkedIn, JobStreet, Glints - Login Google, Tanpa Blokir HP)</option>
+            <option value="serpapi">SerpApi - Google Jobs (Opsional, Butuh SerpApi Key)</option>
+            <option value="gemini_search">Gemini Google Search (Khusus Gemini API dengan Billing Aktif)</option>
           </select>
-          <div class="field-hint">Pastikan API Key provider yang dipilih sudah diisi di menu Pengaturan.</div>
+          <div class="field-hint">Opsi pertama 100% gratis tanpa API key tambahan. Untuk lowongan lokal JobStreet/LinkedIn/Glints gratis, gunakan tab Ekstrak Banyak di + Tambah Lowongan atau JSearch RapidAPI.</div>
         </div>
         <div class="field-group">
           <label>Kata Kunci Posisi (pisahkan dengan koma)</label>
@@ -575,10 +608,56 @@
             <input id="fetchLimit" type="text" value="4" />
           </div>
         </div>
+        <div class="info-card" style="margin-top:6px;">
+          <strong style="font-size:12px; color:var(--navy); display:block; margin-bottom:6px;">LINK PENCARIAN LANGSUNG PORTAL INDONESIA (1 KLIK)</strong>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;" id="quickPortalLinks">
+            <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://id.jobstreet.com/id/data-analyst-jobs/in-Jakarta">JobStreet: Data Analyst &rarr;</a>
+            <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://id.jobstreet.com/id/it-business-analyst-jobs/in-Jakarta">JobStreet: IT BA &rarr;</a>
+            <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://www.linkedin.com/jobs/search/?keywords=Data%20Analyst%20OR%20IT%20Business%20Analyst&location=Indonesia">LinkedIn: Data / IT BA &rarr;</a>
+            <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://glints.com/id/opportunities/jobs/explore?keyword=data+analyst&country=ID&locationName=Indonesia">Glints: Data Analyst &rarr;</a>
+            <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://www.kalibrr.com/id-ID/home/te/data-analyst">Kalibrr: Data Analyst &rarr;</a>
+          </div>
+        </div>
+        <div id="fetchResultLinks" style="margin-top:10px; display:none;"></div>
       </div>
       <div class="modal-foot">
         <button class="btn-outline" onclick="closeModal('fetchModal')">Batal</button>
         <button id="btnRunFetch" class="btn-primary" onclick="runAutoFetch()">Mulai Cari &amp; Skor Otomatis</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Master Profile & Photo -->
+  <div id="profileModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Master Profile &amp; Pas Foto (Tersimpan di Database)</h3>
+        <button class="btn-ghost btn-sm" onclick="closeModal('profileModal')">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-card" style="display:flex; gap:14px; align-items:center; margin-bottom:14px;">
+          <img id="profilePhotoImg" class="photo-preview" src="" alt="Pas Foto" onerror="this.style.opacity='0.3'" />
+          <div style="flex:1;">
+            <strong style="font-size:13px; color:var(--navy); display:block; margin-bottom:4px;">Pas Foto 3x4 (untuk CV Corporate 2 Halaman)</strong>
+            <input id="photoFileInput" type="file" accept="image/jpeg,image/png" onchange="handlePhotoUpload(this)" style="font-size:12.5px;" />
+            <div class="field-hint">Pilih file JPG/PNG (maks. 3 MB). Otomatis tersimpan ke Neon Postgres / lokal.</div>
+          </div>
+        </div>
+        <div class="field-group">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; flex-wrap:wrap;">
+            <label style="margin:0;">Data Master Profile (JSON)</label>
+            <label class="btn btn-outline btn-sm" style="cursor:pointer; margin:0;">
+              Import File master_profile.json
+              <input type="file" accept="application/json,.json" onchange="handleProfileFileImport(this)" style="display:none;" />
+            </label>
+          </div>
+          <textarea id="profileJsonInput" rows="13" style="font-family:Consolas,monospace; font-size:12px;"></textarea>
+          <div class="field-hint">Data ini menjadi sumber fakta tunggal saat Gemini menilai lowongan dan membuat CV/Cover Letter.</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-outline" onclick="closeModal('profileModal')">Tutup</button>
+        <button class="btn-navy" onclick="saveProfileJson()">Simpan Master Profile</button>
       </div>
     </div>
   </div>
@@ -599,9 +678,10 @@
         <div class="field-group">
           <label>Model Gemini</label>
           <select id="setGeminiModel" class="field">
-            <option value="gemini-2.5-flash">gemini-2.5-flash (Cepat &amp; Hemat Kuota)</option>
-            <option value="gemini-2.5-pro">gemini-2.5-pro (Analisis Lebih Mendalam)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Disarankan - Cepat &amp; Hemat Kuota)</option>
+            <option value="gemini-3.6-flash">gemini-3.6-flash</option>
           </select>
+          <div class="field-hint">Daftar model otomatis diperbarui dari akun Gemini API kamu saat jendela ini dibuka.</div>
         </div>
         <div class="field-group">
           <label>SerpApi Key (Opsional - Auto Cari Google Jobs)</label>
@@ -652,6 +732,7 @@
     let selectedId = null;
     let currentFilter = 'all';
     let addMode = 'single';
+    let isCloudMode = false;
 
     function toast(msg, isErr = false) {
       const el = document.getElementById('toast');
@@ -684,11 +765,19 @@
     }
 
     async function api(path, opts = {}) {
-      const res = await fetch(path, {
-        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-        ...opts,
-      });
+      let res;
+      try {
+        res = await fetch(path, {
+          headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+          ...opts,
+        });
+      } catch (netErr) {
+        throw new Error('Tidak dapat terhubung ke server lokal (127.0.0.1:8080). Pastikan run_dashboard.bat sedang berjalan lalu refresh.');
+      }
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && !path.startsWith('/api/auth/')) {
+        document.getElementById('loginOverlay').classList.add('show');
+      }
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       return data;
     }
@@ -756,6 +845,7 @@
               <span class="badge tag-src">${esc(j.location)}</span>
               ${pdfCount ? `<span class="badge score-high">${pdfCount} PDF</span>` : ''}
             </div>
+            ${j.url ? `<div style="margin-top:6px;"><a href="${esc(j.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="font-size:11.5px; color:#2563eb; font-weight:600; text-decoration:underline; word-break:break-all;">Buka Link Lowongan (${esc(j.source)}) &rarr;</a></div>` : ''}
           </div>
         `;
       }).join('');
@@ -798,11 +888,18 @@
           <div>
             <div class="detail-title">${esc(job.title)}</div>
             <div class="detail-sub"><strong>${esc(job.company)}</strong> &nbsp;|&nbsp; ${esc(job.location)} &nbsp;|&nbsp; Sumber: ${esc(job.source)} &nbsp;|&nbsp; Kategori: ${esc(job.category)}</div>
+            ${job.url ? `
+              <div style="margin-top:8px; padding:7px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:7px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <a href="${esc(job.url)}" target="_blank" rel="noopener" style="font-size:12.5px; color:#1d4ed8; font-weight:600; word-break:break-all;">${esc(job.url)}</a>
+                <div style="display:flex; gap:6px; flex-shrink:0;">
+                  <a class="btn btn-primary btn-sm" href="${esc(job.url)}" target="_blank" rel="noopener">Buka &amp; Lamar &rarr;</a>
+                  <button class="btn-outline btn-sm" onclick="copyText('${esc(job.url)}', 'Link lowongan disalin.')">Salin Link</button>
+                </div>
+              </div>` : ''}
             <div style="margin-top:8px; display:flex; gap:7px; flex-wrap:wrap;">
-              ${job.url ? `<a class="btn btn-outline btn-sm" href="${esc(job.url)}" target="_blank" rel="noopener">Buka Link Lowongan</a>` : ''}
               <button class="btn-outline btn-sm" onclick="rescoreJob(${job.id}, this)">Skor Ulang AI</button>
               <button class="btn-outline btn-sm" onclick="copyAntigravityPrompt(${job.id})">Salin Prompt untuk Chat Antigravity</button>
-              <button class="btn-outline btn-sm" onclick="openFolder(${job.id})">Buka Folder Lokal</button>
+              ${!isCloudMode ? `<button class="btn-outline btn-sm" onclick="openFolder(${job.id})">Buka Folder Lokal</button>` : ''}
               <button class="btn-danger btn-sm" onclick="deleteJob(${job.id})">Hapus</button>
             </div>
           </div>
@@ -944,6 +1041,10 @@
       navigator.clipboard.writeText(text).then(() => toast('Cover letter berhasil disalin ke clipboard.'));
     }
 
+    function copyText(text, msg) {
+      navigator.clipboard.writeText(text).then(() => toast(msg || 'Teks disalin.'));
+    }
+
     function copyAntigravityPrompt(id) {
       const job = allJobs.find(j => j.id === id);
       if (!job) return;
@@ -1055,8 +1156,20 @@
           limit_per_query: parseInt(document.getElementById('fetchLimit').value, 10) || 4,
         };
         const res = await api('/api/fetch', { method: 'POST', body: JSON.stringify(payload) });
+        const box = document.getElementById('fetchResultLinks');
+        if (res.jobs && res.jobs.length) {
+          box.style.display = 'block';
+          box.innerHTML = `<div class="info-card" style="background:#f0fdf4; border-color:#bbf7d0;">
+            <strong style="font-size:12px; color:var(--green); display:block; margin-bottom:6px;">HASIL BARU (${res.added_count} LOWONGAN MASUK ANTREAN)</strong>
+            <ul style="margin-left:16px; font-size:12.5px;">
+              ${res.jobs.map(j => `<li><strong>${esc(j.title)}</strong> (${esc(j.company)} - ${esc(j.location)}) ${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener" style="color:#1d4ed8; font-weight:600;">[Buka Link &rarr;]</a>` : ''}</li>`).join('')}
+            </ul>
+          </div>`;
+        } else {
+          box.style.display = 'block';
+          box.innerHTML = `<div class="info-card" style="font-size:12.5px; color:var(--muted);">Tidak ada lowongan baru tambahan yang cocok dengan filter Indonesia/Worldwide saat ini.</div>`;
+        }
         toast(`Berhasil menarik ${res.added_count} lowongan baru.`);
-        closeModal('fetchModal');
         await loadJobs(true);
       } catch (e) {
         toast(e.message, true);
@@ -1068,11 +1181,17 @@
 
     async function openSettingsModal() {
       try {
-        const s = await api('/api/settings');
+        const [s, mRes] = await Promise.all([
+          api('/api/settings'),
+          api('/api/gemini-models').catch(() => ({ models: ['gemini-3.5-flash-lite'] }))
+        ]);
+        const currentModel = s.gemini_model || 'gemini-3.5-flash-lite';
+        const models = Array.from(new Set([currentModel, ...(mRes.models || [])]));
+        const sel = document.getElementById('setGeminiModel');
+        sel.innerHTML = models.map(m => `<option value="${esc(m)}" ${m === currentModel ? 'selected' : ''}>${esc(m)}</option>`).join('');
         document.getElementById('setGeminiKey').value = '';
         document.getElementById('setSerpKey').value = '';
         document.getElementById('setJsearchKey').value = '';
-        document.getElementById('setGeminiModel').value = s.gemini_model || 'gemini-2.5-flash';
         document.getElementById('setRoles').value = (s.target_roles || []).join(', ');
         document.getElementById('setLocations').value = s.preferred_locations || '';
         document.getElementById('geminiKeyStatus').textContent = s.has_gemini_key
@@ -1105,7 +1224,100 @@
       } catch (e) { toast(e.message, true); }
     }
 
-    loadJobs(false);
+    async function openProfileModal() {
+      try {
+        const res = await api('/api/profile');
+        document.getElementById('profileJsonInput').value = JSON.stringify(res.profile || {}, null, 2);
+        const img = document.getElementById('profilePhotoImg');
+        img.style.opacity = res.has_photo ? '1' : '0.3';
+        img.src = res.has_photo ? '/api/profile/photo?t=' + Date.now() : '';
+        openModal('profileModal');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function handleProfileFileImport(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          document.getElementById('profileJsonInput').value = JSON.stringify(parsed, null, 2);
+          toast('File JSON dimuat. Klik Simpan Master Profile untuk menyimpan.');
+        } catch (err) {
+          toast('File bukan JSON valid: ' + err.message, true);
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    async function saveProfileJson() {
+      try {
+        const parsed = JSON.parse(document.getElementById('profileJsonInput').value);
+        await api('/api/profile', { method: 'POST', body: JSON.stringify(parsed) });
+        toast('Master Profile berhasil disimpan.');
+        closeModal('profileModal');
+      } catch (e) { toast('Gagal simpan profile: ' + e.message, true); }
+    }
+
+    function handlePhotoUpload(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          await api('/api/profile/photo', { method: 'POST', body: JSON.stringify({ photo_base64: reader.result }) });
+          const img = document.getElementById('profilePhotoImg');
+          img.style.opacity = '1';
+          img.src = '/api/profile/photo?t=' + Date.now();
+          toast('Pas foto berhasil diupload & tersimpan.');
+        } catch (e) { toast(e.message, true); }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function doLogin() {
+      const pw = document.getElementById('loginPassword').value;
+      const errEl = document.getElementById('loginErr');
+      errEl.style.display = 'none';
+      try {
+        await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: pw }) });
+        document.getElementById('loginOverlay').classList.remove('show');
+        document.getElementById('loginPassword').value = '';
+        document.getElementById('btnLogout').style.display = 'inline-flex';
+        await loadJobs(false);
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = 'block';
+      }
+    }
+
+    async function doLogout() {
+      await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      document.getElementById('loginOverlay').classList.add('show');
+      document.getElementById('btnLogout').style.display = 'none';
+    }
+
+    async function initApp() {
+      try {
+        const st = await api('/api/auth/status');
+        isCloudMode = !!st.cloud_mode;
+        const dbBadge = st.db_mode === 'neon-postgres' ? 'Neon Postgres' : 'Lokal JSON';
+        document.getElementById('engineSubtitle').textContent = `Rust + Gemini AI | Storage: ${dbBadge}`;
+        if (st.auth_required && !st.authenticated) {
+          document.getElementById('loginOverlay').classList.add('show');
+          return;
+        }
+        if (st.auth_required) {
+          document.getElementById('btnLogout').style.display = 'inline-flex';
+        }
+        await loadJobs(false);
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+
+    initApp();
   </script>
 </body>
 </html>

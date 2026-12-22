@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CHROME_CANDIDATES: &[&str] = &[
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -52,13 +56,19 @@ fn esc(s: &str) -> String {
 }
 
 fn find_browser() -> Result<PathBuf, String> {
+    if let Ok(env_bin) = std::env::var("CHROME_BIN") {
+        let pb = PathBuf::from(env_bin.trim());
+        if pb.exists() {
+            return Ok(pb);
+        }
+    }
     for p in CHROME_CANDIDATES {
         let pb = PathBuf::from(p);
         if pb.exists() {
             return Ok(pb);
         }
     }
-    Err("Google Chrome atau Microsoft Edge tidak ditemukan untuk merender PDF.".to_string())
+    Err("Chromium, Google Chrome, atau Microsoft Edge tidak ditemukan untuk merender PDF.".to_string())
 }
 
 fn format_date(lang: &str) -> String {
@@ -578,7 +588,11 @@ fn render_html_to_pdf(browser: &Path, html_path: &Path, pdf_path: &Path, tmp_dir
         .to_string_lossy()
         .replace(r"\\?\", "")
         .replace('\\', "/");
-    let uri = format!("file:///{abs_html}");
+    let uri = if abs_html.starts_with('/') {
+        format!("file://{abs_html}")
+    } else {
+        format!("file:///{abs_html}")
+    };
     let abs_pdf = pdf_path.to_string_lossy().to_string();
 
     let output = Command::new(browser)
@@ -586,6 +600,7 @@ fn render_html_to_pdf(browser: &Path, html_path: &Path, pdf_path: &Path, tmp_dir
             "--headless=new",
             "--no-sandbox",
             "--disable-gpu",
+            "--disable-dev-shm-usage",
             &format!("--user-data-dir={}", tmp_dir.to_string_lossy()),
             "--no-pdf-header-footer",
             &format!("--print-to-pdf={abs_pdf}"),
@@ -602,13 +617,23 @@ fn render_html_to_pdf(browser: &Path, html_path: &Path, pdf_path: &Path, tmp_dir
     Ok(())
 }
 
+pub struct GeneratedArtifact {
+    pub category: String,
+    pub name: String,
+    pub ext: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
 pub fn build_application_package_sync(
     root_dir: &Path,
     profile: &Value,
     job: &Job,
     content: &TailoredContent,
     lang: &str,
-) -> Result<(String, String), String> {
+    photo_bytes: Option<Vec<u8>>,
+    use_temp_dir: bool,
+) -> Result<(String, String, Vec<GeneratedArtifact>), String> {
     let browser = find_browser()?;
     let slug = if job.folder_slug.trim().is_empty() {
         slugify(&format!("{}-{}", job.company, job.title))
@@ -616,17 +641,31 @@ pub fn build_application_package_sync(
         job.folder_slug.clone()
     };
 
-    let app_dir = root_dir.join("applications").join(&slug);
-    let cv_dir = app_dir.join(format!("cv-{lang}"));
+    let app_dir = if use_temp_dir {
+        std::env::temp_dir().join(format!(
+            "jh_render_{}_{}_{}",
+            job.id,
+            lang,
+            Local::now().timestamp_millis()
+        ))
+    } else {
+        root_dir.join("applications").join(&slug)
+    };
+    let cv_cat = format!("cv-{lang}");
+    let cv_dir = app_dir.join(&cv_cat);
     let cl_dir = app_dir.join("cover-letter");
     let html_dir = app_dir.join("templates-html");
     for d in [&cv_dir, &cl_dir, &html_dir] {
         fs::create_dir_all(d).map_err(|e| format!("Gagal membuat folder {d:?}: {e}"))?;
     }
 
-    let master_photo = root_dir.join("master").join("photo.jpg");
-    if master_photo.exists() {
-        let _ = fs::copy(&master_photo, html_dir.join("photo.jpg"));
+    if let Some(bytes) = photo_bytes {
+        let _ = fs::write(html_dir.join("photo.jpg"), bytes);
+    } else {
+        let master_photo = root_dir.join("master").join("photo.jpg");
+        if master_photo.exists() {
+            let _ = fs::copy(&master_photo, html_dir.join("photo.jpg"));
+        }
     }
 
     let re = Regex::new(r"[^A-Za-z0-9]+").unwrap();
@@ -650,14 +689,19 @@ pub fn build_application_package_sync(
         name_tag
     };
 
-    let ats_html = html_dir.join(format!("CV_{name_prefix}_{short_tag}_{lang_tag}_ATS_1Page.html"));
-    let corp_html = html_dir.join(format!("CV_{name_prefix}_{short_tag}_{lang_tag}_Corporate_2Page.html"));
-    let cl_html = html_dir.join(format!("Cover_Letter_{name_prefix}_{short_tag}_{lang_tag}.html"));
+    let ats_name = format!("CV_{name_prefix}_{short_tag}_{lang_tag}_ATS_1Page.pdf");
+    let corp_name = format!("CV_{name_prefix}_{short_tag}_{lang_tag}_Corporate_2Page.pdf");
+    let cl_pdf_name = format!("Cover_Letter_{name_prefix}_{short_tag}_{lang_tag}.pdf");
+    let cl_md_name = format!("Cover_Letter_{short_tag}_{lang_tag}.md");
 
-    let ats_pdf = cv_dir.join(format!("CV_{name_prefix}_{short_tag}_{lang_tag}_ATS_1Page.pdf"));
-    let corp_pdf = cv_dir.join(format!("CV_{name_prefix}_{short_tag}_{lang_tag}_Corporate_2Page.pdf"));
-    let cl_pdf = cl_dir.join(format!("Cover_Letter_{name_prefix}_{short_tag}_{lang_tag}.pdf"));
-    let cl_md = cl_dir.join(format!("Cover_Letter_{short_tag}_{lang_tag}.md"));
+    let ats_html = html_dir.join(ats_name.replace(".pdf", ".html"));
+    let corp_html = html_dir.join(corp_name.replace(".pdf", ".html"));
+    let cl_html = html_dir.join(cl_pdf_name.replace(".pdf", ".html"));
+
+    let ats_pdf = cv_dir.join(&ats_name);
+    let corp_pdf = cv_dir.join(&corp_name);
+    let cl_pdf = cl_dir.join(&cl_pdf_name);
+    let cl_md = cl_dir.join(&cl_md_name);
 
     fs::write(&ats_html, sanitize_no_dashes(&render_ats_html(profile, job, content, lang)))
         .map_err(|e| format!("Gagal menulis ATS HTML: {e}"))?;
@@ -687,14 +731,36 @@ pub fn build_application_package_sync(
         cl.sign_off,
         get_str(profile, "/personal/full_name")
     ));
-    fs::write(&cl_md, md_content).map_err(|e| format!("Gagal menulis Cover Letter MD: {e}"))?;
+    fs::write(&cl_md, &md_content).map_err(|e| format!("Gagal menulis Cover Letter MD: {e}"))?;
 
-    let tmp_base = root_dir.join("data");
-    render_html_to_pdf(&browser, &ats_html, &ats_pdf, &tmp_base.join(format!("chrome_tmp_{lang}_1")))?;
-    render_html_to_pdf(&browser, &corp_html, &corp_pdf, &tmp_base.join(format!("chrome_tmp_{lang}_2")))?;
-    render_html_to_pdf(&browser, &cl_html, &cl_pdf, &tmp_base.join(format!("chrome_tmp_{lang}_3")))?;
+    let tmp_base = std::env::temp_dir();
+    let ts = Local::now().timestamp_millis();
+    render_html_to_pdf(&browser, &ats_html, &ats_pdf, &tmp_base.join(format!("jh_c_{ts}_1")))?;
+    render_html_to_pdf(&browser, &corp_html, &corp_pdf, &tmp_base.join(format!("jh_c_{ts}_2")))?;
+    render_html_to_pdf(&browser, &cl_html, &cl_pdf, &tmp_base.join(format!("jh_c_{ts}_3")))?;
 
-    Ok((slug, sanitize_no_dashes(&cl.short_pitch)))
+    let mut artifacts = Vec::new();
+    if use_temp_dir {
+        let specs = [
+            (cv_cat.as_str(), &ats_name, "pdf", "application/pdf", &ats_pdf),
+            (cv_cat.as_str(), &corp_name, "pdf", "application/pdf", &corp_pdf),
+            ("cover-letter", &cl_pdf_name, "pdf", "application/pdf", &cl_pdf),
+            ("cover-letter", &cl_md_name, "md", "text/plain; charset=utf-8", &cl_md),
+        ];
+        for (cat, fname, ext, ctype, path) in specs {
+            let bytes = fs::read(path).map_err(|e| format!("Gagal membaca file {fname}: {e}"))?;
+            artifacts.push(GeneratedArtifact {
+                category: cat.to_string(),
+                name: fname.to_string(),
+                ext: ext.to_string(),
+                content_type: ctype.to_string(),
+                bytes,
+            });
+        }
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+
+    Ok((slug, sanitize_no_dashes(&cl.short_pitch), artifacts))
 }
 
 #[derive(Debug, Clone, Serialize)]

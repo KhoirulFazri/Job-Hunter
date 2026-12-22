@@ -35,7 +35,7 @@ pub fn sanitize_json_value(val: &mut Value) {
     }
 }
 
-fn extract_json_block(raw: &str) -> Result<Value, String> {
+pub fn extract_json_block(raw: &str) -> Result<Value, String> {
     let trimmed = raw.trim();
     let candidate = if let Some(start) = trimmed.find("```json") {
         let rest = &trimmed[start + 7..];
@@ -59,6 +59,65 @@ fn extract_json_block(raw: &str) -> Result<Value, String> {
     Ok(parsed)
 }
 
+pub async fn list_available_models(client: &Client, api_key: &str) -> Result<Vec<String>, String> {
+    if api_key.trim().is_empty() {
+        return Ok(vec![
+            "gemini-3.5-flash-lite".to_string(),
+            "gemini-3.6-flash".to_string(),
+        ]);
+    }
+    let resp = client
+        .get(GEMINI_BASE_URL)
+        .header("x-goog-api-key", api_key)
+        .send()
+        .await
+        .map_err(|e| format!("Gagal mengambil daftar model Gemini: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Ok(vec![
+            "gemini-3.5-flash-lite".to_string(),
+            "gemini-3.6-flash".to_string(),
+        ]);
+    }
+
+    let data: Value = resp.json().await.unwrap_or(Value::Null);
+    let mut models = Vec::new();
+    if let Some(arr) = data.get("models").and_then(|v| v.as_array()) {
+        for m in arr {
+            let name = m
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim_start_matches("models/");
+            let supports_gen = m
+                .get("supportedGenerationMethods")
+                .and_then(|v| v.as_array())
+                .map(|methods| {
+                    methods
+                        .iter()
+                        .any(|x| x.as_str() == Some("generateContent"))
+                })
+                .unwrap_or(false);
+            if supports_gen
+                && name.starts_with("gemini-")
+                && !name.contains("embedding")
+                && !name.contains("tts")
+                && !name.contains("image")
+                && !name.contains("vision")
+            {
+                models.push(name.to_string());
+            }
+        }
+    }
+    if models.is_empty() {
+        models.push("gemini-3.5-flash-lite".to_string());
+    } else {
+        models.sort();
+        models.reverse();
+    }
+    Ok(models)
+}
+
 pub async fn call_gemini_json(
     client: &Client,
     api_key: &str,
@@ -71,18 +130,19 @@ pub async fn call_gemini_json(
         return Err("GEMINI_API_KEY belum diisi. Silakan masukkan di menu Pengaturan.".to_string());
     }
 
-    let url = format!("{GEMINI_BASE_URL}/{model}:generateContent?key={api_key}");
+    let _ = temperature;
+    let url = format!("{GEMINI_BASE_URL}/{model}:generateContent");
     let payload = json!({
         "system_instruction": { "parts": [{ "text": system_prompt }] },
         "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
         "generationConfig": {
-            "temperature": temperature,
             "responseMimeType": "application/json"
         }
     });
 
     let resp = client
         .post(&url)
+        .header("x-goog-api-key", api_key)
         .json(&payload)
         .send()
         .await
@@ -403,6 +463,18 @@ pub struct ExtractedJob {
     pub url: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub match_score: Option<i32>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub strengths: Vec<String>,
+    #[serde(default)]
+    pub gaps: Vec<String>,
+    #[serde(default)]
+    pub interview_tips: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

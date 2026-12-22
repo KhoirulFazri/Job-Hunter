@@ -1,0 +1,35 @@
+# Stage 1: Build optimized Rust binary
+FROM rust:1-bookworm AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /usr/src/app
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release
+
+# Stage 2: Minimal Linux runtime with headless Chromium for PDF rendering
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libssl3 \
+    chromium \
+    fonts-liberation \
+    fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY --from=builder /usr/src/app/target/release/job-hunter /app/job-hunter
+COPY static /app/static
+COPY master/master_profile.example.json /app/master/master_profile.example.json
+
+ENV PORT=80
+ENV CLOUD_MODE=1
+ENV CHROME_BIN=/usr/bin/chromium
+
+EXPOSE 80
+CMD ["/app/job-hunter"]
