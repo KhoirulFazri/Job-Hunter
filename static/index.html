@@ -445,6 +445,53 @@
       background: #fff;
     }
 
+    .poster-dropzone {
+      border: 2px dashed #93c5fd;
+      border-radius: 10px;
+      background: #f8fbff;
+      padding: 12px 14px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .poster-dropzone:hover, .poster-dropzone.dragover {
+      border-color: var(--blue);
+      background: #eff6ff;
+    }
+    .poster-thumbs {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .poster-thumb {
+      position: relative;
+      width: 82px;
+      height: 104px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #fff;
+    }
+    .poster-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .poster-thumb button {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border-radius: 50%;
+      background: rgba(15, 23, 42, 0.85);
+      color: #fff;
+      font-size: 11px;
+      justify-content: center;
+    }
+
     @media (max-width: 960px) {
       .kpi-grid { grid-template-columns: repeat(2, 1fr); }
       .workspace { grid-template-columns: 1fr; }
@@ -508,6 +555,7 @@
       <option value="both">ID + EN</option>
     </select>
     <button id="btnQuickGen" class="btn-primary" onclick="runQuickLinkGenerate()">Ambil &amp; Generate CV + CL</button>
+    <button type="button" class="btn-navy btn-sm" onclick="openPosterModal()">+ Poster IG / Threads</button>
     <a id="quickBookmarkletLink" class="btn btn-outline btn-sm" href="#" title="Tarik tombol ini ke Bookmark Bar browser untuk 1-klik kirim lowongan dari JobStreet/LinkedIn/Glints" onclick="event.preventDefault(); openAddModal('url'); toast('Tarik tombol biru Kirim ke Job Hunter ke Bookmark Bar browser kamu (1x saja).');">Bookmarklet 1-Klik</a>
   </section>
 
@@ -545,16 +593,25 @@
       </div>
       <div class="modal-body">
         <div class="modal-tabs">
-          <button id="tabUrlBtn" class="tab active" onclick="switchAddTab('url')">Dari Link (1 Klik)</button>
+          <button id="tabUrlBtn" class="tab active" onclick="switchAddTab('url')">Link / Poster IG-Threads</button>
           <button id="tabSingleBtn" class="tab" onclick="switchAddTab('single')">Input Manual</button>
           <button id="tabBulkBtn" class="tab" onclick="switchAddTab('bulk')">Ekstrak Banyak (Job Alert)</button>
         </div>
 
         <div id="addUrlPane">
           <div class="field-group">
-            <label>Link Halaman Lowongan (URL) *</label>
-            <input id="inLinkUrl" type="url" placeholder="https://www.linkedin.com/jobs/view/... atau https://id.jobstreet.com/id/job/..." />
-            <div class="field-hint">Mendukung LinkedIn, JobStreet, Glints, Kalibrr, Dealls, Remotive, dan halaman karir perusahaan.</div>
+            <label>Upload / Tempel Screenshot Poster Loker (IG / Threads / JobStreet, maks. 3 slide)</label>
+            <div id="posterDropzone" class="poster-dropzone" onclick="document.getElementById('posterFileInput').click()" ondragover="handlePosterDragOver(event)" ondragleave="handlePosterDragLeave(event)" ondrop="handlePosterDrop(event)">
+              <div style="font-size:13px; font-weight:700; color:var(--navy);">Klik untuk pilih screenshot dari HP/Laptop, atau tekan Ctrl+V langsung</div>
+              <div style="font-size:11.5px; color:var(--muted); margin-top:3px;">Gemini Vision otomatis membaca posisi, perusahaan, kualifikasi, hingga alamat email HRD dari gambar poster!</div>
+              <input id="posterFileInput" type="file" accept="image/*" multiple style="display:none;" onchange="handlePosterFiles(this.files); this.value='';" />
+            </div>
+            <div id="posterThumbs" class="poster-thumbs"></div>
+          </div>
+          <div class="field-group">
+            <label>Link Postingan / Lowongan (Opsional jika sudah upload poster)</label>
+            <input id="inLinkUrl" type="url" placeholder="https://www.instagram.com/p/... atau https://www.threads.net/... atau link LinkedIn/JobStreet" />
+            <div class="field-hint">Bisa isi link saja, screenshot poster saja, atau keduanya sekaligus (link tersimpan agar mudah dibuka lagi saat melamar).</div>
           </div>
           <div id="linkBlockedNotice" class="info-card" style="display:none; background:#fff7ed; border-color:#fdba74; color:#9a3412; font-size:12.5px; margin-bottom:10px;"></div>
           <div id="linkClipNotice" class="info-card" style="display:none; background:#f0fdf4; border-color:#86efac; color:#166534; font-size:12.5px; margin-bottom:10px;"></div>
@@ -618,6 +675,8 @@
                 <option>Glints</option>
                 <option>Kalibrr</option>
                 <option>Dealls</option>
+                <option>Instagram</option>
+                <option>Threads</option>
                 <option>Karir / Website Resmi</option>
                 <option>Lainnya</option>
               </select>
@@ -1258,9 +1317,132 @@
       }
     }
 
+    let posterImages = [];
+
+    function compressImageToDataUrl(file, maxDim = 1400, quality = 0.85) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('File bukan gambar valid.'));
+          img.onload = () => {
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (w > maxDim || h > maxDim) {
+              const ratio = Math.min(maxDim / w, maxDim / h);
+              w = Math.round(w * ratio);
+              h = Math.round(h * ratio);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function renderPosterThumbs() {
+      const box = document.getElementById('posterThumbs');
+      if (!box) return;
+      box.innerHTML = posterImages.map((src, idx) => `
+        <div class="poster-thumb">
+          <img src="${src}" alt="Poster ${idx + 1}" />
+          <button type="button" title="Hapus gambar" onclick="removePosterImage(${idx})">&times;</button>
+        </div>
+      `).join('');
+    }
+
+    function removePosterImage(idx) {
+      posterImages.splice(idx, 1);
+      renderPosterThumbs();
+    }
+
+    function clearPosterImages() {
+      posterImages = [];
+      renderPosterThumbs();
+    }
+
+    async function handlePosterFiles(fileList) {
+      if (!fileList || !fileList.length) return;
+      const files = Array.from(fileList).filter(f => f && f.type && f.type.startsWith('image/'));
+      if (!files.length) {
+        toast('Pilih file gambar JPG/PNG/WebP.', true);
+        return;
+      }
+      for (const file of files) {
+        if (posterImages.length >= 3) {
+          toast('Maksimal 3 gambar/slide poster dalam 1 proses.', true);
+          break;
+        }
+        try {
+          const dataUrl = await compressImageToDataUrl(file);
+          posterImages.push(dataUrl);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+      renderPosterThumbs();
+      if (posterImages.length) {
+        toast(`${posterImages.length} gambar poster siap diproses! Klik tombol biru di bawah untuk Generate CV + CL.`);
+      }
+    }
+
+    function handlePosterDragOver(e) {
+      e.preventDefault();
+      document.getElementById('posterDropzone').classList.add('dragover');
+    }
+
+    function handlePosterDragLeave(e) {
+      e.preventDefault();
+      document.getElementById('posterDropzone').classList.remove('dragover');
+    }
+
+    function handlePosterDrop(e) {
+      e.preventDefault();
+      document.getElementById('posterDropzone').classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files) {
+        handlePosterFiles(e.dataTransfer.files);
+      }
+    }
+
+    function openPosterModal() {
+      openAddModal('url');
+      toast('Pilih screenshot poster dari HP/Laptop atau langsung tekan Ctrl+V!');
+    }
+
+    document.addEventListener('paste', (e) => {
+      const loginShown = document.getElementById('loginOverlay').classList.contains('show');
+      if (loginShown) return;
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      const imgFiles = [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) imgFiles.push(f);
+        }
+      }
+      if (!imgFiles.length) return;
+      e.preventDefault();
+      const modalOpen = document.getElementById('addModal').classList.contains('open');
+      if (!modalOpen || addMode !== 'url') {
+        openAddModal('url');
+      }
+      handlePosterFiles(imgFiles);
+    });
+
     function openAddModal(defaultTab = 'url') {
       document.getElementById('linkBlockedNotice').style.display = 'none';
       document.getElementById('linkClipNotice').style.display = 'none';
+      clearPosterImages();
       toggleLinkFallback(false);
       switchAddTab(defaultTab);
       openModal('addModal');
@@ -1437,14 +1619,17 @@
         if (addMode === 'url') {
           const url = (document.getElementById('inLinkUrl').value || '').trim();
           const fallback_text = (document.getElementById('inLinkFallbackText').value || '').trim();
+          const images = posterImages.slice(0, 3);
           const autoGen = document.getElementById('inLinkAutoGen').checked;
           const autoLang = document.getElementById('inLinkLang').value;
-          btn.textContent = fallback_text ? '1/2 Mengekstrak teks & hitung skor...' : '1/2 Membaca halaman link...';
+          btn.textContent = images.length
+            ? '1/2 Membaca poster dengan Gemini Vision...'
+            : (fallback_text ? '1/2 Mengekstrak teks & hitung skor...' : '1/2 Membaca halaman link...');
           let res;
           try {
             res = await api('/api/jobs/from-url', {
               method: 'POST',
-              body: JSON.stringify({ url, fallback_text })
+              body: JSON.stringify({ url, fallback_text, images })
             });
           } catch (err) {
             if (err.data && err.data.blocked) {
@@ -1458,6 +1643,7 @@
           selectedId = res.job.id;
           document.getElementById('inLinkUrl').value = '';
           document.getElementById('inLinkFallbackText').value = '';
+          clearPosterImages();
           document.getElementById('linkBlockedNotice').style.display = 'none';
           document.getElementById('linkClipNotice').style.display = 'none';
           toggleLinkFallback(false);

@@ -57,6 +57,10 @@ pub fn detect_source_from_url(url_str: &str) -> String {
         "Loker.id".to_string()
     } else if host.contains("indeed.") {
         "Indeed".to_string()
+    } else if host.contains("instagram.") || host.contains("instagr.am") {
+        "Instagram".to_string()
+    } else if host.contains("threads.net") || host.contains("threads.com") {
+        "Threads".to_string()
     } else if host.contains("remotive.") {
         "Remotive".to_string()
     } else if host.contains("jobicy.") {
@@ -768,5 +772,12 @@ mod tests {
         assert!(clean.contains("SQL & Python"));
         assert!(!clean.contains("alert(1)"));
         assert!(!clean.contains("color:red"));
+    }
+
+    #[test]
+    fn detects_ig_and_threads_sources() {
+        assert_eq!(detect_source_from_url("https://www.instagram.com/p/C8xyz123/"), "Instagram");
+        assert_eq!(detect_source_from_url("https://www.threads.net/@loker/post/abc"), "Threads");
+        assert_eq!(detect_source_from_url("https://www.threads.com/@loker/post/abc"), "Threads");
     }
 }

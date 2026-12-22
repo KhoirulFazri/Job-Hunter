@@ -126,15 +126,46 @@ pub async fn call_gemini_json(
     user_prompt: &str,
     temperature: f32,
 ) -> Result<Value, String> {
+    call_gemini_multimodal_json(
+        client,
+        api_key,
+        model,
+        system_prompt,
+        user_prompt,
+        &[],
+        temperature,
+    )
+    .await
+}
+
+pub async fn call_gemini_multimodal_json(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    images: &[(String, String)],
+    temperature: f32,
+) -> Result<Value, String> {
     if api_key.trim().is_empty() {
         return Err("GEMINI_API_KEY belum diisi. Silakan masukkan di menu Pengaturan.".to_string());
     }
 
     let _ = temperature;
     let url = format!("{GEMINI_BASE_URL}/{model}:generateContent");
+    let mut user_parts = vec![json!({ "text": user_prompt })];
+    for (mime, b64) in images {
+        user_parts.push(json!({
+            "inline_data": {
+                "mime_type": mime,
+                "data": b64
+            }
+        }));
+    }
+
     let payload = json!({
         "system_instruction": { "parts": [{ "text": system_prompt }] },
-        "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
+        "contents": [{ "role": "user", "parts": user_parts }],
         "generationConfig": {
             "responseMimeType": "application/json"
         }
@@ -566,6 +597,8 @@ pub struct ExtractedAndScoredJob {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub apply_notes: String,
+    #[serde(default)]
     pub match_score: i32,
     #[serde(default)]
     pub category: String,
@@ -613,6 +646,73 @@ recommended_language (id | en), strengths (array of 3-4 strings), gaps (array of
     let val = call_gemini_json(client, api_key, model, system_prompt, &user_prompt, 0.2).await?;
     let mut parsed = serde_json::from_value::<ExtractedAndScoredJob>(val)
         .map_err(|e| format!("Format hasil ekstrak & skor Gemini tidak sesuai: {e}"))?;
+    if parsed.location.trim().is_empty() {
+        parsed.location = "Indonesia".to_string();
+    }
+    if parsed.category.trim().is_empty() {
+        parsed.category = "Lainnya".to_string();
+    }
+    if parsed.verdict.trim().is_empty() {
+        parsed.verdict = "Perlu Dicek".to_string();
+    }
+    if !matches!(parsed.recommended_language.as_str(), "id" | "en") {
+        parsed.recommended_language = "id".to_string();
+    }
+    parsed.match_score = parsed.match_score.clamp(0, 100);
+    Ok(parsed)
+}
+
+pub async fn extract_and_score_from_images(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    profile: &Value,
+    url: &str,
+    source_hint: &str,
+    caption_text: &str,
+    images: &[(String, String)],
+) -> Result<ExtractedAndScoredJob, String> {
+    let system_prompt = "You are a senior Indonesian tech and data career advisor. \
+Read ALL attached job poster / Instagram / Threads screenshot images (plus optional caption text), extract the single job posting cleanly (if multiple roles appear on one poster, pick the role most relevant to master_profile.json and mention other roles briefly in description), AND evaluate how well the candidate matches strictly based on master_profile.json. \
+CRITICAL RULES: \
+1. NEVER use em-dash (U+2014) or en-dash (U+2013) anywhere. Use standard hyphen (-) or commas instead. \
+2. NEVER fabricate metrics, tools, or experience not in master_profile.json. \
+3. In description, include Key Responsibilities, Qualifications/Skills, work mode, and any apply link/email found in the poster. \
+4. Put concise application instructions found in the poster (HR email, required email subject format, Google Form/apply link, deadline) into apply_notes (empty string if none). \
+5. Write strengths, gaps, and interview_tips in concise, natural Indonesian. \
+Return ONLY valid JSON with exact keys: \
+title (string), company (string), location (string), description (string), apply_notes (string), \
+match_score (integer 0-100), category (string), verdict (Sangat Cocok | Cocok | Cukup Cocok | Kurang Cocok), \
+recommended_language (id | en), strengths (array of 3-4 strings), gaps (array of 2-3 strings), interview_tips (array of 3 strings).";
+
+    let extra_caption = if caption_text.trim().is_empty() {
+        "(tidak ada caption tambahan)".to_string()
+    } else {
+        caption_text.chars().take(6000).collect::<String>()
+    };
+
+    let user_prompt = format!(
+        "MASTER PROFILE:\n{}\n\nPOST URL (optional): {}\nSOURCE: {}\nOPTIONAL CAPTION / TEXT:\n{}\n\nRead the attached {} poster/screenshot image(s) carefully and return the JSON.",
+        serde_json::to_string(profile).unwrap_or_default(),
+        if url.is_empty() { "(tidak ada)" } else { url },
+        source_hint,
+        extra_caption,
+        images.len()
+    );
+
+    let val = call_gemini_multimodal_json(
+        client,
+        api_key,
+        model,
+        system_prompt,
+        &user_prompt,
+        images,
+        0.2,
+    )
+    .await?;
+
+    let mut parsed = serde_json::from_value::<ExtractedAndScoredJob>(val)
+        .map_err(|e| format!("Format hasil baca poster Gemini tidak sesuai: {e}"))?;
     if parsed.location.trim().is_empty() {
         parsed.location = "Indonesia".to_string();
     }

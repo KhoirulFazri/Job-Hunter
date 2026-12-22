@@ -4,9 +4,9 @@ use crate::fetcher::{
     fetch_from_serpapi,
 };
 use crate::gemini::{
-    extract_and_score_single_job, extract_jobs_from_text, extract_single_job_only,
-    generate_tailored_content, heuristic_score_job, list_available_models, sanitize_no_dashes,
-    score_job,
+    extract_and_score_from_images, extract_and_score_single_job, extract_jobs_from_text,
+    extract_single_job_only, generate_tailored_content, heuristic_score_job, list_available_models,
+    sanitize_no_dashes, score_job,
 };
 use crate::renderer::{build_application_package_sync, list_application_files, slugify, AppFileEntry};
 use crate::url_extract::{detect_source_from_url, fetch_and_parse_job_url, FetchJobError};
@@ -1006,17 +1006,65 @@ pub struct ParseUrlReq {
 }
 
 fn blocked_err(source: &str, url: &str, reason: &str) -> ApiError {
+    let tip = if source == "Instagram" || source == "Threads" {
+        format!(
+            "{reason} Untuk {source}, cukup upload atau tempel (Ctrl+V) screenshot poster lowongannya di bawah (bisa 1-3 slide), atau tempel teks caption-nya."
+        )
+    } else {
+        format!(
+            "{reason} Silakan buka link {source} di browser kamu, tekan Ctrl+A lalu Ctrl+C, lalu tempel teksnya di kotak 'Tempel Teks Halaman' (atau upload screenshot posternya) di bawah."
+        )
+    };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
         Json(json!({
-            "error": format!(
-                "{reason} Silakan buka link {source} di browser kamu, tekan Ctrl+A lalu Ctrl+C, lalu tempel teksnya di kotak 'Tempel Teks Halaman' di bawah (tidak perlu isi form manual)."
-            ),
+            "error": tip,
             "blocked": true,
             "source": source,
             "url": url
         })),
     )
+}
+
+fn parse_poster_image_data_url(raw: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("data:")
+        .ok_or_else(|| "Format gambar poster tidak valid (harus data URL base64).".to_string())?;
+    let (meta, b64) = rest
+        .split_once(',')
+        .ok_or_else(|| "Data URL gambar poster tidak lengkap.".to_string())?;
+    if !meta.to_lowercase().ends_with(";base64") {
+        return Err("Gambar poster harus menggunakan encoding base64.".to_string());
+    }
+    let mime = meta[..meta.len() - 7].trim().to_lowercase();
+    let norm_mime = match mime.as_str() {
+        "image/jpeg" | "image/jpg" => "image/jpeg",
+        "image/png" => "image/png",
+        "image/webp" => "image/webp",
+        _ => return Err("Format poster hanya mendukung JPG, PNG, atau WebP.".to_string()),
+    };
+
+    let clean_b64: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&clean_b64)
+        .map_err(|_| "Isi base64 gambar poster rusak.".to_string())?;
+    if decoded.len() < 16 {
+        return Err("File gambar poster kosong atau terlalu kecil.".to_string());
+    }
+    if decoded.len() > 1_200_000 {
+        return Err("Ukuran tiap gambar poster maksimal 1.2 MB.".to_string());
+    }
+    let magic_ok = match norm_mime {
+        "image/jpeg" => decoded.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/png" => decoded.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "image/webp" => decoded.starts_with(b"RIFF") && decoded.len() >= 12 && &decoded[8..12] == b"WEBP",
+        _ => false,
+    };
+    if !magic_ok {
+        return Err("Isi file bukan gambar JPG/PNG/WebP yang valid.".to_string());
+    }
+    Ok((norm_mime.to_string(), clean_b64))
 }
 
 pub async fn parse_job_url(
@@ -1085,6 +1133,8 @@ pub struct CreateFromUrlReq {
     pub url: String,
     #[serde(default)]
     pub fallback_text: String,
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 pub async fn create_job_from_url(
@@ -1093,11 +1143,18 @@ pub async fn create_job_from_url(
 ) -> Result<Json<Value>, ApiError> {
     let url_trimmed = req.url.trim();
     let fallback_trimmed = req.fallback_text.trim();
+    let has_images = !req.images.is_empty();
 
-    if url_trimmed.is_empty() && fallback_trimmed.is_empty() {
+    if url_trimmed.is_empty() && fallback_trimmed.is_empty() && !has_images {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
-            "Masukkan link lowongan atau tempel teks lowongan terlebih dahulu.",
+            "Masukkan link lowongan, upload screenshot poster, atau tempel teks lowongan terlebih dahulu.",
+        ));
+    }
+    if req.images.len() > 3 {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Maksimal 3 gambar/slide poster dalam satu kali proses.",
         ));
     }
 
@@ -1118,10 +1175,12 @@ pub async fn create_job_from_url(
         title: String::new(),
         company: String::new(),
         location: "Indonesia".to_string(),
-        source: if url_trimmed.is_empty() {
-            "Manual".to_string()
-        } else {
+        source: if !url_trimmed.is_empty() {
             detect_source_from_url(url_trimmed)
+        } else if has_images {
+            "Instagram / Threads".to_string()
+        } else {
+            "Manual".to_string()
         },
         url: url_trimmed.to_string(),
         description: String::new(),
@@ -1142,7 +1201,56 @@ pub async fn create_job_from_url(
 
     let method: String;
 
-    if !fallback_trimmed.is_empty() {
+    if has_images {
+        if settings.gemini_api_key.trim().is_empty() {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "GEMINI_API_KEY belum diisi di Pengaturan untuk membaca gambar poster lowongan.",
+            ));
+        }
+        let mut parsed_imgs = Vec::with_capacity(req.images.len());
+        for raw_img in &req.images {
+            let pair = parse_poster_image_data_url(raw_img)
+                .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+            parsed_imgs.push(pair);
+        }
+
+        let ai = extract_and_score_from_images(
+            &state.http,
+            &settings.gemini_api_key,
+            &settings.gemini_model,
+            &profile,
+            url_trimmed,
+            &job.source,
+            fallback_trimmed,
+            &parsed_imgs,
+        )
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e))?;
+
+        if ai.title.trim().is_empty() || ai.company.trim().is_empty() {
+            return Err(err_resp(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Judul posisi atau nama perusahaan tidak terbaca jelas di gambar poster. Coba screenshot lebih jelas atau sertakan caption-nya.",
+            ));
+        }
+
+        job.title = sanitize_no_dashes(ai.title.trim());
+        job.company = sanitize_no_dashes(ai.company.trim());
+        job.location = sanitize_no_dashes(ai.location.trim());
+        job.description = sanitize_no_dashes(ai.description.trim());
+        if !ai.apply_notes.trim().is_empty() {
+            job.notes = sanitize_no_dashes(ai.apply_notes.trim());
+        }
+        job.match_score = Some(ai.match_score);
+        job.category = sanitize_no_dashes(&ai.category);
+        job.verdict = sanitize_no_dashes(&ai.verdict);
+        job.recommended_language = ai.recommended_language;
+        job.strengths = ai.strengths;
+        job.gaps = ai.gaps;
+        job.interview_tips = ai.interview_tips;
+        method = "poster-vision-ai".to_string();
+    } else if !fallback_trimmed.is_empty() {
         if settings.gemini_api_key.trim().is_empty() {
             return Err(err_resp(
                 StatusCode::BAD_REQUEST,
@@ -1302,6 +1410,9 @@ pub async fn create_job_from_url(
         }
         if !job.description.is_empty() {
             prev.description = job.description;
+        }
+        if !job.notes.is_empty() && prev.notes.is_empty() {
+            prev.notes = job.notes;
         }
         if job.match_score.is_some() {
             prev.match_score = job.match_score;
@@ -1688,5 +1799,29 @@ pub async fn serve_workspace_file(
                 .into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, "File tidak ditemukan.").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_poster_image_magic_bytes() {
+        let mut fake_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        fake_jpeg.extend_from_slice(&[0u8; 24]);
+        let b64_jpg = base64::engine::general_purpose::STANDARD.encode(&fake_jpeg);
+        let ok = parse_poster_image_data_url(&format!("data:image/jpeg;base64,{b64_jpg}"));
+        assert!(ok.is_ok());
+        assert_eq!(ok.unwrap().0, "image/jpeg");
+
+        let mut fake_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        fake_png.extend_from_slice(&[0u8; 24]);
+        let b64_png = base64::engine::general_purpose::STANDARD.encode(&fake_png);
+        assert!(parse_poster_image_data_url(&format!("data:image/png;base64,{b64_png}")).is_ok());
+
+        let svg = base64::engine::general_purpose::STANDARD.encode(b"<svg><script>alert(1)</script></svg>");
+        assert!(parse_poster_image_data_url(&format!("data:image/svg+xml;base64,{svg}")).is_err());
+        assert!(parse_poster_image_data_url(&format!("data:image/png;base64,{svg}")).is_err());
     }
 }
