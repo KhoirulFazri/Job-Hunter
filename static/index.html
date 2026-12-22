@@ -1,0 +1,1111 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Job Hunter Dashboard (Rust + Gemini)</title>
+  <style>
+    :root {
+      --navy: #0f2a4a;
+      --navy-light: #1b4375;
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --green: #15803d;
+      --green-bg: #dcfce7;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --blue: #1d4ed8;
+      --blue-bg: #dbeafe;
+      --purple: #6d28d9;
+      --purple-bg: #ede9fe;
+      --red: #b91c1c;
+      --red-bg: #fee2e2;
+      --gray-bg: #f1f5f9;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Topbar */
+    .topbar {
+      background: var(--navy);
+      color: #ffffff;
+      padding: 12px 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      box-shadow: 0 2px 8px rgba(15, 42, 74, 0.16);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-logo {
+      width: 34px; height: 34px; border-radius: 8px;
+      background: rgba(255,255,255,0.14);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 15px; letter-spacing: 0.5px;
+    }
+    .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+    .brand small { font-size: 11.5px; color: #cbd5e1; display: block; }
+    .topbar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    /* Buttons */
+    button, .btn {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 13px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+    .btn-navy { background: var(--navy); color: #fff; }
+    .btn-navy:hover:not(:disabled) { background: var(--navy-light); }
+    .btn-success { background: #16a34a; color: #fff; }
+    .btn-success:hover:not(:disabled) { background: #15803d; }
+    .btn-outline { background: #fff; color: var(--text); border-color: var(--border); }
+    .btn-outline:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
+    .btn-ghost { background: rgba(255,255,255,0.12); color: #fff; border-color: rgba(255,255,255,0.2); }
+    .btn-ghost:hover:not(:disabled) { background: rgba(255,255,255,0.22); }
+    .btn-danger { background: #fff; color: var(--red); border-color: #fecaca; }
+    .btn-danger:hover:not(:disabled) { background: var(--red-bg); }
+    .btn-sm { font-size: 12px; padding: 5px 10px; }
+
+    /* Alert Banner */
+    .banner {
+      background: #fffbeb;
+      border-bottom: 1px solid #fde68a;
+      color: #92400e;
+      padding: 9px 22px;
+      font-size: 13px;
+      display: none;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .banner.show { display: flex; }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      padding: 16px 22px 10px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-label { font-size: 11.5px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi-value { font-size: 22px; font-weight: 800; color: var(--navy); margin-top: 2px; }
+
+    /* Main Workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: 390px 1fr;
+      gap: 14px;
+      padding: 8px 22px 22px;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Left List Pane */
+    .list-controls {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fafc;
+    }
+    .search-input {
+      width: 100%;
+      padding: 8px 11px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 13px;
+      margin-bottom: 8px;
+      outline: none;
+    }
+    .search-input:focus { border-color: #2563eb; }
+    .tabs { display: flex; gap: 5px; flex-wrap: wrap; }
+    .tab {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 99px;
+      background: #e2e8f0;
+      color: #334155;
+      border: none;
+      cursor: pointer;
+    }
+    .tab.active { background: var(--navy); color: #fff; }
+
+    .job-list {
+      overflow-y: auto;
+      max-height: calc(100vh - 285px);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .job-card {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px 12px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+      background: #fff;
+    }
+    .job-card:hover { border-color: #94a3b8; background: #f8fafc; }
+    .job-card.selected { border-color: #2563eb; background: #eff6ff; box-shadow: 0 0 0 1px #2563eb; }
+    .jc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .jc-title { font-weight: 700; font-size: 13.5px; color: var(--text); line-height: 1.3; }
+    .jc-company { font-size: 12.5px; color: #334155; margin-top: 2px; }
+    .jc-meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; align-items: center; }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 99px;
+    }
+    .score-high { background: var(--green-bg); color: var(--green); }
+    .score-mid { background: var(--amber-bg); color: var(--amber); }
+    .score-low { background: var(--red-bg); color: var(--red); }
+    .st-new { background: var(--blue-bg); color: var(--blue); }
+    .st-acc { background: var(--green-bg); color: var(--green); }
+    .st-submitted { background: var(--purple-bg); color: var(--purple); }
+    .st-interview { background: var(--amber-bg); color: var(--amber); }
+    .st-offer { background: #bbf7d0; color: #14532d; }
+    .st-skipped, .st-rejected { background: var(--gray-bg); color: var(--muted); }
+    .tag-src { background: #f1f5f9; color: #475569; font-weight: 600; }
+
+    /* Right Detail Pane */
+    .detail-body {
+      padding: 18px 20px;
+      overflow-y: auto;
+      max-height: calc(100vh - 220px);
+    }
+    .empty-state {
+      text-align: center;
+      color: var(--muted);
+      padding: 60px 20px;
+      font-size: 14px;
+    }
+    .detail-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .detail-title { font-size: 20px; font-weight: 800; color: var(--navy); }
+    .detail-sub { font-size: 13.5px; color: #334155; margin-top: 3px; }
+    .score-box {
+      text-align: center;
+      padding: 8px 14px;
+      border-radius: 10px;
+      min-width: 96px;
+    }
+    .score-num { font-size: 24px; font-weight: 800; line-height: 1.1; }
+    .score-verdict { font-size: 11px; font-weight: 700; margin-top: 2px; }
+
+    .action-bar {
+      display: flex;
+      gap: 7px;
+      flex-wrap: wrap;
+      margin: 14px 0;
+      padding: 11px 12px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      align-items: center;
+    }
+    .gen-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 16px;
+      padding: 12px;
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 9px;
+    }
+    .gen-bar select {
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid #93c5fd;
+      background: #fff;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .section-block { margin-bottom: 16px; }
+    .section-h {
+      font-size: 12.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--navy);
+      margin-bottom: 8px;
+    }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .info-card {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 13px;
+    }
+    .info-card ul { margin-left: 16px; font-size: 13px; line-height: 1.5; color: #334155; }
+    .info-card li { margin-bottom: 4px; }
+
+    .file-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+    .file-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .file-cat { font-size: 10.5px; text-transform: uppercase; font-weight: 700; color: var(--blue); }
+    .file-name { font-size: 12.5px; font-weight: 600; word-break: break-all; color: var(--text); }
+    .file-actions { display: flex; gap: 6px; margin-top: 2px; }
+
+    .pitch-box, textarea, input[type="text"], input[type="password"], input[type="url"], select.field {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 9px 11px;
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: #fff;
+    }
+    .pitch-box { background: #f8fafc; white-space: pre-wrap; line-height: 1.5; max-height: 220px; overflow-y: auto; }
+    .jd-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 13px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      max-height: 240px;
+      overflow-y: auto;
+      color: #334155;
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed; inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff;
+      border-radius: 12px;
+      width: 100%;
+      max-width: 640px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.25);
+    }
+    .modal.modal-xl { max-width: 960px; height: 90vh; }
+    .modal-head {
+      padding: 14px 18px;
+      background: var(--navy);
+      color: #fff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .modal-head h3 { font-size: 15px; font-weight: 700; }
+    .modal-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
+    .modal-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      background: #f8fafc;
+    }
+    .field-group { margin-bottom: 12px; }
+    .field-group label { display: block; font-size: 12.5px; font-weight: 700; margin-bottom: 4px; color: #334155; }
+    .field-hint { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+    .modal-tabs { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0f172a;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.2);
+      display: none;
+      z-index: 200;
+    }
+    .toast.show { display: block; }
+    .toast.error { background: #b91c1c; }
+
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .workspace { grid-template-columns: 1fr; }
+      .two-col { grid-template-columns: 1fr; }
+      .job-list, .detail-body { max-height: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">JH</div>
+      <div>
+        <h1>Job Hunter Dashboard</h1>
+        <small>Rust Engine + Gemini AI | Human-in-the-Loop ACC &amp; CV Generator</small>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="btn-primary" onclick="openAddModal()">+ Tambah Lowongan</button>
+      <button class="btn-ghost" onclick="openFetchModal()">Cari Lowongan Otomatis</button>
+      <button class="btn-ghost" onclick="openSettingsModal()">Pengaturan (API Key)</button>
+    </div>
+  </header>
+
+  <div id="apiKeyBanner" class="banner">
+    <span><strong>Mode Offline:</strong> GEMINI_API_KEY belum diisi. Masukkan API key dari Google AI Studio agar skor AI mendalam dan generate CV + Cover Letter otomatis aktif.</span>
+    <button class="btn-navy btn-sm" onclick="openSettingsModal()">Isi API Key Sekarang</button>
+  </div>
+
+  <section class="kpi-grid">
+    <div class="kpi-card"><div class="kpi-label">Total Lowongan</div><div class="kpi-value" id="kpiTotal">0</div></div>
+    <div class="kpi-card"><div class="kpi-label">Menunggu Review</div><div class="kpi-value" id="kpiNew">0</div></div>
+    <div class="kpi-card"><div class="kpi-label">Di-ACC (Siap Lamar)</div><div class="kpi-value" id="kpiAcc">0</div></div>
+    <div class="kpi-card"><div class="kpi-label">Sudah Submit</div><div class="kpi-value" id="kpiSub">0</div></div>
+    <div class="kpi-card"><div class="kpi-label">Interview / Offer</div><div class="kpi-value" id="kpiInt">0</div></div>
+  </section>
+
+  <main class="workspace">
+    <!-- Left Column: Job Queue -->
+    <section class="panel">
+      <div class="list-controls">
+        <input id="searchBox" class="search-input" type="text" placeholder="Cari posisi, perusahaan, atau lokasi..." oninput="renderList()" />
+        <div class="tabs" id="statusTabs">
+          <button class="tab active" data-status="all" onclick="setFilter('all', this)">Semua</button>
+          <button class="tab" data-status="new" onclick="setFilter('new', this)">New</button>
+          <button class="tab" data-status="acc" onclick="setFilter('acc', this)">ACC</button>
+          <button class="tab" data-status="submitted" onclick="setFilter('submitted', this)">Submitted</button>
+          <button class="tab" data-status="interview" onclick="setFilter('interview', this)">Interview</button>
+          <button class="tab" data-status="skipped" onclick="setFilter('skipped', this)">Skipped</button>
+        </div>
+      </div>
+      <div class="job-list" id="jobList"></div>
+    </section>
+
+    <!-- Right Column: Job Detail -->
+    <section class="panel">
+      <div class="detail-body" id="detailPane">
+        <div class="empty-state">Pilih lowongan di sebelah kiri untuk melihat analisis kecocokan, preview CV PDF, atau klik ACC.</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Add Job / Bulk Extract -->
+  <div id="addModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Tambah Lowongan ke Antrean</h3>
+        <button class="btn-ghost btn-sm" onclick="closeModal('addModal')">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-tabs">
+          <button id="tabSingleBtn" class="tab active" onclick="switchAddTab('single')">Input 1 Lowongan</button>
+          <button id="tabBulkBtn" class="tab" onclick="switchAddTab('bulk')">Ekstrak Banyak dari Email / Halaman Job Alert</button>
+        </div>
+
+        <div id="addSinglePane">
+          <div class="field-group">
+            <label>Judul Posisi *</label>
+            <input id="inTitle" type="text" placeholder="Contoh: Data Analyst / IT Business Analyst" />
+          </div>
+          <div class="field-group">
+            <label>Nama Perusahaan *</label>
+            <input id="inCompany" type="text" placeholder="Contoh: PT. Contoh Indonesia" />
+          </div>
+          <div class="two-col">
+            <div class="field-group">
+              <label>Sumber Platform</label>
+              <select id="inSource" class="field">
+                <option>JobStreet</option>
+                <option>LinkedIn</option>
+                <option>Glints</option>
+                <option>Kalibrr</option>
+                <option>Karir / Website Resmi</option>
+                <option>Lainnya</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label>Lokasi</label>
+              <input id="inLocation" type="text" placeholder="Jakarta (Hybrid) / Remote" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label>Link Lowongan (URL)</label>
+            <input id="inUrl" type="url" placeholder="https://id.jobstreet.com/..." />
+          </div>
+          <div class="field-group">
+            <label>Deskripsi Pekerjaan &amp; Kualifikasi (Copy-Paste JD)</label>
+            <textarea id="inDesc" rows="7" placeholder="Tempel Key Responsibilities &amp; Qualifications di sini agar Gemini bisa menghitung skor dan membuat CV tailored..."></textarea>
+          </div>
+          <div class="info-card" style="background:#eff6ff; border-color:#bfdbfe; display:flex; flex-direction:column; gap:8px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; margin:0; font-size:13px; color:var(--navy);">
+              <input id="inAutoGen" type="checkbox" checked style="width:16px; height:16px;" />
+              <strong>Langsung buatkan paket CV + Cover Letter (PDF) otomatis setelah disimpan</strong>
+            </label>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:12px; color:#334155;">Bahasa CV &amp; Cover Letter:</span>
+              <select id="inAutoLang" class="field" style="width:auto; padding:5px 9px; font-size:12.5px;">
+                <option value="id">Bahasa Indonesia (ATS + Corporate + Cover Letter)</option>
+                <option value="en">Bahasa Inggris (ATS + Corporate + Cover Letter)</option>
+                <option value="both">Keduanya (ID + EN Lengkap)</option>
+              </select>
+            </div>
+            <div class="field-hint" style="margin:0;">Butuh GEMINI_API_KEY di Pengaturan. Jika belum diisi, lowongan tetap tersimpan dan bisa dibuatkan lewat chat Antigravity.</div>
+          </div>
+        </div>
+
+        <div id="addBulkPane" style="display:none;">
+          <div class="field-group">
+            <label>Sumber Default</label>
+            <select id="inBulkSource" class="field">
+              <option>LinkedIn</option>
+              <option>JobStreet</option>
+              <option>Glints</option>
+              <option>Kalibrr</option>
+              <option>Job Alert</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label>Tempel Teks Email Job Alert atau Hasil Pencarian Lowongan</label>
+            <textarea id="inBulkText" rows="11" placeholder="Copy-paste seluruh isi email Job Alert dari LinkedIn / JobStreet / Glints di sini. Gemini akan otomatis mengekstrak semua lowongan, menghapus duplikat, dan memberi skor kecocokan..."></textarea>
+            <div class="field-hint">100% aman dari CAPTCHA dan blokir akun. Membutuhkan GEMINI_API_KEY di Pengaturan.</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-outline" onclick="closeModal('addModal')">Batal</button>
+        <button id="btnSubmitAdd" class="btn-primary" onclick="submitAddJob()">Simpan &amp; Hitung Skor AI</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Auto Fetch Jobs -->
+  <div id="fetchModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Cari Lowongan Otomatis (LinkedIn, JobStreet, Glints, Kalibrr)</h3>
+        <button class="btn-ghost btn-sm" onclick="closeModal('fetchModal')">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label>Agregator Lowongan</label>
+          <select id="fetchProvider" class="field">
+            <option value="serpapi">SerpApi - Google Jobs (LinkedIn, JobStreet, Glints, Kalibrr)</option>
+            <option value="jsearch">JSearch - RapidAPI (Multi-Platform)</option>
+          </select>
+          <div class="field-hint">Pastikan API Key provider yang dipilih sudah diisi di menu Pengaturan.</div>
+        </div>
+        <div class="field-group">
+          <label>Kata Kunci Posisi (pisahkan dengan koma)</label>
+          <input id="fetchQueries" type="text" value="Data Analyst, Digital Analytics, IT Business Analyst, Data Scientist, IT Management Trainee" />
+        </div>
+        <div class="two-col">
+          <div class="field-group">
+            <label>Lokasi Pencarian</label>
+            <input id="fetchLocation" type="text" value="Indonesia" />
+          </div>
+          <div class="field-group">
+            <label>Maksimal per Kata Kunci</label>
+            <input id="fetchLimit" type="text" value="4" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-outline" onclick="closeModal('fetchModal')">Batal</button>
+        <button id="btnRunFetch" class="btn-primary" onclick="runAutoFetch()">Mulai Cari &amp; Skor Otomatis</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Settings -->
+  <div id="settingsModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Pengaturan API &amp; Preferensi Pencarian</h3>
+        <button class="btn-ghost btn-sm" onclick="closeModal('settingsModal')">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label>Gemini API Key (Google AI Studio) *</label>
+          <input id="setGeminiKey" type="password" placeholder="AIza... (biarkan kosong jika tidak mengubah)" />
+          <div class="field-hint" id="geminiKeyStatus">Ambil gratis di aistudio.google.com/apikey.</div>
+        </div>
+        <div class="field-group">
+          <label>Model Gemini</label>
+          <select id="setGeminiModel" class="field">
+            <option value="gemini-2.5-flash">gemini-2.5-flash (Cepat &amp; Hemat Kuota)</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro (Analisis Lebih Mendalam)</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label>SerpApi Key (Opsional - Auto Cari Google Jobs)</label>
+          <input id="setSerpKey" type="password" placeholder="Kosongkan jika tidak mengubah" />
+          <div class="field-hint" id="serpKeyStatus">Mengindeks lowongan LinkedIn, JobStreet, Glints, dan Kalibrr sekaligus.</div>
+        </div>
+        <div class="field-group">
+          <label>JSearch RapidAPI Key (Opsional - Alternatif Auto Cari)</label>
+          <input id="setJsearchKey" type="password" placeholder="Kosongkan jika tidak mengubah" />
+          <div class="field-hint" id="jsearchKeyStatus">Alternatif agregator lowongan via RapidAPI.</div>
+        </div>
+        <div class="field-group">
+          <label>Target Role Default (pisahkan koma)</label>
+          <input id="setRoles" type="text" />
+        </div>
+        <div class="field-group">
+          <label>Preferensi Lokasi</label>
+          <input id="setLocations" type="text" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-outline" onclick="closeModal('settingsModal')">Batal</button>
+        <button class="btn-navy" onclick="saveSettings()">Simpan Pengaturan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: PDF Preview -->
+  <div id="pdfModal" class="modal-backdrop">
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <h3 id="pdfModalTitle">Preview Dokumen</h3>
+        <div style="display:flex; gap:8px;">
+          <a id="pdfOpenTab" class="btn btn-ghost btn-sm" target="_blank" rel="noopener">Buka di Tab Baru</a>
+          <button class="btn-ghost btn-sm" onclick="closeModal('pdfModal')">Tutup</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding:0;">
+        <iframe id="pdfFrame" style="width:100%; height:100%; border:none;"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let allJobs = [];
+    let selectedId = null;
+    let currentFilter = 'all';
+    let addMode = 'single';
+
+    function toast(msg, isErr = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast show' + (isErr ? ' error' : '');
+      setTimeout(() => { el.className = 'toast'; }, 3800);
+    }
+
+    function esc(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function scoreClass(score) {
+      if (score == null) return 'score-mid';
+      if (score >= 78) return 'score-high';
+      if (score >= 60) return 'score-mid';
+      return 'score-low';
+    }
+
+    function statusLabel(st) {
+      const map = {
+        new: 'New', acc: 'ACC', submitted: 'Submitted',
+        interview: 'Interview', offer: 'Offer', rejected: 'Rejected', skipped: 'Skipped'
+      };
+      return map[st] || st;
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadJobs(keepSelection = true) {
+      try {
+        const data = await api('/api/jobs');
+        allJobs = data.jobs || [];
+        document.getElementById('apiKeyBanner').classList.toggle('show', !data.has_gemini_key);
+        updateKPIs();
+        if (!keepSelection || !allJobs.some(j => j.id === selectedId)) {
+          selectedId = allJobs.length ? allJobs[0].id : null;
+        }
+        renderList();
+        renderDetail();
+      } catch (e) {
+        toast('Gagal memuat lowongan: ' + e.message, true);
+      }
+    }
+
+    function updateKPIs() {
+      document.getElementById('kpiTotal').textContent = allJobs.length;
+      document.getElementById('kpiNew').textContent = allJobs.filter(j => j.status === 'new').length;
+      document.getElementById('kpiAcc').textContent = allJobs.filter(j => j.status === 'acc').length;
+      document.getElementById('kpiSub').textContent = allJobs.filter(j => j.status === 'submitted').length;
+      document.getElementById('kpiInt').textContent = allJobs.filter(j => ['interview', 'offer'].includes(j.status)).length;
+    }
+
+    function setFilter(st, btn) {
+      currentFilter = st;
+      document.querySelectorAll('#statusTabs .tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderList();
+    }
+
+    function renderList() {
+      const q = (document.getElementById('searchBox').value || '').toLowerCase();
+      const filtered = allJobs.filter(j => {
+        const stOk = currentFilter === 'all' || j.status === currentFilter;
+        const qOk = !q || [j.title, j.company, j.location, j.source, j.category].join(' ').toLowerCase().includes(q);
+        return stOk && qOk;
+      });
+
+      const listEl = document.getElementById('jobList');
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="empty-state" style="padding:30px 10px;">Belum ada lowongan pada filter ini.</div>';
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(j => {
+        const pdfCount = (j.files || []).filter(f => f.ext === 'pdf').length;
+        const scoreTxt = j.match_score != null ? `${j.match_score}%` : '?';
+        return `
+          <div class="job-card ${j.id === selectedId ? 'selected' : ''}" onclick="selectJob(${j.id})">
+            <div class="jc-top">
+              <div>
+                <div class="jc-title">${esc(j.title)}</div>
+                <div class="jc-company">${esc(j.company)}</div>
+              </div>
+              <span class="badge ${scoreClass(j.match_score)}">${scoreTxt}</span>
+            </div>
+            <div class="jc-meta">
+              <span class="badge st-${esc(j.status)}">${statusLabel(j.status)}</span>
+              <span class="badge tag-src">${esc(j.source)}</span>
+              <span class="badge tag-src">${esc(j.location)}</span>
+              ${pdfCount ? `<span class="badge score-high">${pdfCount} PDF</span>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function selectJob(id) {
+      selectedId = id;
+      renderList();
+      renderDetail();
+    }
+
+    function renderDetail() {
+      const pane = document.getElementById('detailPane');
+      const job = allJobs.find(j => j.id === selectedId);
+      if (!job) {
+        pane.innerHTML = '<div class="empty-state">Pilih lowongan di sebelah kiri atau klik <strong>+ Tambah Lowongan</strong> untuk mulai.</div>';
+        return;
+      }
+
+      const files = job.files || [];
+      const filesHtml = files.length
+        ? `<div class="file-list">${files.map(f => `
+            <div class="file-item">
+              <div class="file-cat">${esc(f.category)} (${esc(f.ext.toUpperCase())})</div>
+              <div class="file-name">${esc(f.name)}</div>
+              <div class="file-actions">
+                <button class="btn-navy btn-sm" onclick="previewFile('${esc(f.rel_url)}', '${esc(f.name)}')">Preview</button>
+                <a class="btn btn-outline btn-sm" href="${esc(f.rel_url)}" download="${esc(f.name)}">Download</a>
+              </div>
+            </div>
+          `).join('')}</div>`
+        : '<div class="info-card" style="color:var(--muted); font-size:13px;">Belum ada PDF yang digenerate untuk lowongan ini. Klik tombol <strong>Generate CV + Cover Letter</strong> di atas.</div>';
+
+      const strengths = (job.strengths || []).map(s => `<li>${esc(s)}</li>`).join('') || '<li>Belum dinilai.</li>';
+      const gaps = (job.gaps || []).map(s => `<li>${esc(s)}</li>`).join('') || '<li>Tidak ada catatan celah.</li>';
+      const tips = (job.interview_tips || []).map(s => `<li>${esc(s)}</li>`).join('') || '<li>Belum ada tips interview.</li>';
+
+      pane.innerHTML = `
+        <div class="detail-header">
+          <div>
+            <div class="detail-title">${esc(job.title)}</div>
+            <div class="detail-sub"><strong>${esc(job.company)}</strong> &nbsp;|&nbsp; ${esc(job.location)} &nbsp;|&nbsp; Sumber: ${esc(job.source)} &nbsp;|&nbsp; Kategori: ${esc(job.category)}</div>
+            <div style="margin-top:8px; display:flex; gap:7px; flex-wrap:wrap;">
+              ${job.url ? `<a class="btn btn-outline btn-sm" href="${esc(job.url)}" target="_blank" rel="noopener">Buka Link Lowongan</a>` : ''}
+              <button class="btn-outline btn-sm" onclick="rescoreJob(${job.id}, this)">Skor Ulang AI</button>
+              <button class="btn-outline btn-sm" onclick="copyAntigravityPrompt(${job.id})">Salin Prompt untuk Chat Antigravity</button>
+              <button class="btn-outline btn-sm" onclick="openFolder(${job.id})">Buka Folder Lokal</button>
+              <button class="btn-danger btn-sm" onclick="deleteJob(${job.id})">Hapus</button>
+            </div>
+          </div>
+          <div class="score-box ${scoreClass(job.match_score)}">
+            <div class="score-num">${job.match_score != null ? job.match_score + '%' : '-'}</div>
+            <div class="score-verdict">${esc(job.verdict || 'Belum Dinilai')}</div>
+          </div>
+        </div>
+
+        <div class="action-bar">
+          <strong style="font-size:12px; color:var(--muted); margin-right:4px;">STATUS ACC:</strong>
+          <button class="btn-success btn-sm" onclick="setStatus(${job.id}, 'acc')">ACC (Siap Lamar)</button>
+          <button class="btn-primary btn-sm" onclick="setStatus(${job.id}, 'submitted')">Tandai Submitted</button>
+          <button class="btn-outline btn-sm" onclick="setStatus(${job.id}, 'interview')">Interview</button>
+          <button class="btn-outline btn-sm" onclick="setStatus(${job.id}, 'offer')">Offer</button>
+          <button class="btn-danger btn-sm" onclick="setStatus(${job.id}, 'skipped')">Skip</button>
+        </div>
+
+        <div class="gen-bar">
+          <strong style="font-size:13px; color:var(--navy);">Buat Paket CV &amp; Cover Letter:</strong>
+          <select id="genLang">
+            <option value="id" ${job.recommended_language === 'id' ? 'selected' : ''}>Bahasa Indonesia (ATS 1 Hal + Corporate 2 Hal + Cover Letter)</option>
+            <option value="en" ${job.recommended_language === 'en' ? 'selected' : ''}>Bahasa Inggris (ATS 1 Hal + Corporate 2 Hal + Cover Letter)</option>
+            <option value="both">Keduanya (ID + EN Lengkap)</option>
+          </select>
+          <button id="btnGen" class="btn-navy" onclick="generatePackage(${job.id})">Generate PDF Sekarang</button>
+        </div>
+
+        <div class="section-block">
+          <div class="section-h">File Paket Lamaran (${files.length})</div>
+          ${filesHtml}
+        </div>
+
+        <div class="section-block">
+          <div class="section-h">Analisis Kecocokan Terhadap Master Profile</div>
+          <div class="two-col">
+            <div class="info-card">
+              <strong style="font-size:12px; color:var(--green); display:block; margin-bottom:5px;">KEKUATAN UTAMA</strong>
+              <ul>${strengths}</ul>
+            </div>
+            <div class="info-card">
+              <strong style="font-size:12px; color:var(--amber); display:block; margin-bottom:5px;">CELAH &amp; CATATAN</strong>
+              <ul>${gaps}</ul>
+            </div>
+          </div>
+          <div class="info-card" style="margin-top:10px;">
+            <strong style="font-size:12px; color:var(--navy); display:block; margin-bottom:5px;">TIPS PERSIAPAN INTERVIEW</strong>
+            <ul>${tips}</ul>
+          </div>
+        </div>
+
+        ${job.short_pitch ? `
+        <div class="section-block">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <div class="section-h" style="margin:0;">Cover Letter Ringkas (Copy-Paste ke JobStreet / LinkedIn)</div>
+            <button class="btn-outline btn-sm" onclick="copyPitch()">Salin Teks</button>
+          </div>
+          <div class="pitch-box" id="pitchBox">${esc(job.short_pitch)}</div>
+        </div>` : ''}
+
+        <div class="section-block">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <div class="section-h" style="margin:0;">Catatan Pribadi / Jadwal Interview</div>
+            <button class="btn-outline btn-sm" onclick="saveNotes(${job.id})">Simpan Catatan</button>
+          </div>
+          <textarea id="notesInput" rows="3" placeholder="Catat tanggal submit, kontak HR, ekspektasi gaji, atau jadwal interview...">${esc(job.notes)}</textarea>
+        </div>
+
+        <div class="section-block">
+          <div class="section-h">Deskripsi Lowongan (JD)</div>
+          <div class="jd-box">${esc(job.description || 'Belum ada deskripsi.')}</div>
+        </div>
+      `;
+    }
+
+    async function setStatus(id, status) {
+      try {
+        await api(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+        toast(`Status diubah ke ${statusLabel(status)}.`);
+        await loadJobs(true);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function saveNotes(id) {
+      const notes = document.getElementById('notesInput').value;
+      try {
+        await api(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ notes }) });
+        toast('Catatan tersimpan.');
+        await loadJobs(true);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function rescoreJob(id, btn) {
+      btn.disabled = true; btn.textContent = 'Menilai...';
+      try {
+        await api(`/api/jobs/${id}/score`, { method: 'POST' });
+        toast('Skor kecocokan berhasil diperbarui.');
+        await loadJobs(true);
+      } catch (e) {
+        toast(e.message, true);
+        btn.disabled = false; btn.textContent = 'Skor Ulang AI';
+      }
+    }
+
+    async function generatePackage(id) {
+      const lang = document.getElementById('genLang').value;
+      const btn = document.getElementById('btnGen');
+      btn.disabled = true;
+      btn.textContent = 'Membuat CV & Merender PDF (15-30 dtk)...';
+      try {
+        await api(`/api/jobs/${id}/generate`, { method: 'POST', body: JSON.stringify({ language: lang }) });
+        toast('Paket CV & Cover Letter PDF berhasil dibuat.');
+        await loadJobs(true);
+      } catch (e) {
+        toast(e.message, true);
+        btn.disabled = false;
+        btn.textContent = 'Generate PDF Sekarang';
+      }
+    }
+
+    async function openFolder(id) {
+      try {
+        await api(`/api/jobs/${id}/open-folder`, { method: 'POST' });
+        toast('Folder lamaran dibuka di Windows Explorer.');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteJob(id) {
+      if (!confirm('Hapus lowongan ini dari tracker? (File PDF di folder applications tetap aman)')) return;
+      try {
+        await api(`/api/jobs/${id}`, { method: 'DELETE' });
+        toast('Lowongan dihapus dari daftar.');
+        await loadJobs(false);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function copyPitch() {
+      const text = document.getElementById('pitchBox').textContent;
+      navigator.clipboard.writeText(text).then(() => toast('Cover letter berhasil disalin ke clipboard.'));
+    }
+
+    function copyAntigravityPrompt(id) {
+      const job = allJobs.find(j => j.id === id);
+      if (!job) return;
+      const prompt = [
+        `Tolong buatkan CV (ATS 1 Halaman + Corporate 2 Halaman berfoto) dan Cover Letter untuk lowongan ini ke folder applications/${job.folder_slug}/:`,
+        `Posisi: ${job.title}`,
+        `Perusahaan: ${job.company}`,
+        `Lokasi: ${job.location}`,
+        `Sumber: ${job.source}`,
+        job.url ? `Link: ${job.url}` : '',
+        '',
+        'Deskripsi Lowongan:',
+        job.description || '(belum diisi)'
+      ].filter(Boolean).join('\n');
+      navigator.clipboard.writeText(prompt).then(() => toast('Prompt disalin! Tinggal paste ke chat Antigravity.'));
+    }
+
+    function previewFile(url, name) {
+      document.getElementById('pdfModalTitle').textContent = name;
+      document.getElementById('pdfOpenTab').href = url;
+      document.getElementById('pdfFrame').src = url;
+      openModal('pdfModal');
+    }
+
+    function openModal(id) { document.getElementById(id).classList.add('open'); }
+    function closeModal(id) {
+      document.getElementById(id).classList.remove('open');
+      if (id === 'pdfModal') document.getElementById('pdfFrame').src = '';
+    }
+
+    function openAddModal() {
+      switchAddTab('single');
+      openModal('addModal');
+    }
+
+    function switchAddTab(mode) {
+      addMode = mode;
+      document.getElementById('tabSingleBtn').classList.toggle('active', mode === 'single');
+      document.getElementById('tabBulkBtn').classList.toggle('active', mode === 'bulk');
+      document.getElementById('addSinglePane').style.display = mode === 'single' ? 'block' : 'none';
+      document.getElementById('addBulkPane').style.display = mode === 'bulk' ? 'block' : 'none';
+      document.getElementById('btnSubmitAdd').textContent = mode === 'single'
+        ? 'Simpan & Hitung Skor AI'
+        : 'Ekstrak Semua Lowongan dengan AI';
+    }
+
+    async function submitAddJob() {
+      const btn = document.getElementById('btnSubmitAdd');
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = 'Memproses...';
+      try {
+        if (addMode === 'single') {
+          const payload = {
+            title: document.getElementById('inTitle').value,
+            company: document.getElementById('inCompany').value,
+            source: document.getElementById('inSource').value,
+            location: document.getElementById('inLocation').value,
+            url: document.getElementById('inUrl').value,
+            description: document.getElementById('inDesc').value,
+          };
+          const res = await api('/api/jobs', { method: 'POST', body: JSON.stringify(payload) });
+          selectedId = res.job.id;
+          const autoGen = document.getElementById('inAutoGen').checked;
+          const autoLang = document.getElementById('inAutoLang').value;
+          ['inTitle','inCompany','inLocation','inUrl','inDesc'].forEach(id => document.getElementById(id).value = '');
+          if (autoGen) {
+            btn.textContent = 'Membuat CV & Cover Letter PDF...';
+            try {
+              await api(`/api/jobs/${res.job.id}/generate`, { method: 'POST', body: JSON.stringify({ language: autoLang }) });
+              toast('Lowongan disimpan & paket CV + Cover Letter PDF berhasil dibuat!');
+            } catch (genErr) {
+              toast('Lowongan tersimpan! Generate otomatis dilewati: ' + genErr.message, true);
+            }
+          } else {
+            toast('Lowongan ditambahkan dan dinilai.');
+          }
+        } else {
+          const payload = {
+            default_source: document.getElementById('inBulkSource').value,
+            raw_text: document.getElementById('inBulkText').value,
+          };
+          const res = await api('/api/jobs/bulk-extract', { method: 'POST', body: JSON.stringify(payload) });
+          document.getElementById('inBulkText').value = '';
+          toast(`Berhasil mengekstrak ${res.added_count} lowongan baru.`);
+        }
+        closeModal('addModal');
+        await loadJobs(true);
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+
+    function openFetchModal() { openModal('fetchModal'); }
+
+    async function runAutoFetch() {
+      const btn = document.getElementById('btnRunFetch');
+      btn.disabled = true;
+      btn.textContent = 'Mencari & Menilai Lowongan...';
+      try {
+        const queries = document.getElementById('fetchQueries').value.split(',').map(s => s.trim()).filter(Boolean);
+        const payload = {
+          provider: document.getElementById('fetchProvider').value,
+          queries,
+          location: document.getElementById('fetchLocation').value,
+          limit_per_query: parseInt(document.getElementById('fetchLimit').value, 10) || 4,
+        };
+        const res = await api('/api/fetch', { method: 'POST', body: JSON.stringify(payload) });
+        toast(`Berhasil menarik ${res.added_count} lowongan baru.`);
+        closeModal('fetchModal');
+        await loadJobs(true);
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Mulai Cari & Skor Otomatis';
+      }
+    }
+
+    async function openSettingsModal() {
+      try {
+        const s = await api('/api/settings');
+        document.getElementById('setGeminiKey').value = '';
+        document.getElementById('setSerpKey').value = '';
+        document.getElementById('setJsearchKey').value = '';
+        document.getElementById('setGeminiModel').value = s.gemini_model || 'gemini-2.5-flash';
+        document.getElementById('setRoles').value = (s.target_roles || []).join(', ');
+        document.getElementById('setLocations').value = s.preferred_locations || '';
+        document.getElementById('geminiKeyStatus').textContent = s.has_gemini_key
+          ? `Tersimpan (${s.gemini_key_masked}). Kosongkan jika tidak ingin mengubah.`
+          : 'Belum diisi. Ambil gratis di aistudio.google.com/apikey.';
+        document.getElementById('serpKeyStatus').textContent = s.has_serpapi_key
+          ? `Tersimpan (${s.serpapi_key_masked}).`
+          : 'Opsional. Mengindeks LinkedIn, JobStreet, Glints, dan Kalibrr lewat Google Jobs.';
+        document.getElementById('jsearchKeyStatus').textContent = s.has_jsearch_key
+          ? `Tersimpan (${s.jsearch_key_masked}).`
+          : 'Opsional. Alternatif agregator lowongan via RapidAPI.';
+        openModal('settingsModal');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function saveSettings() {
+      const payload = {
+        gemini_api_key: document.getElementById('setGeminiKey').value,
+        gemini_model: document.getElementById('setGeminiModel').value,
+        serpapi_key: document.getElementById('setSerpKey').value,
+        jsearch_api_key: document.getElementById('setJsearchKey').value,
+        target_roles: document.getElementById('setRoles').value.split(',').map(s => s.trim()).filter(Boolean),
+        preferred_locations: document.getElementById('setLocations').value,
+      };
+      try {
+        await api('/api/settings', { method: 'POST', body: JSON.stringify(payload) });
+        toast('Pengaturan berhasil disimpan.');
+        closeModal('settingsModal');
+        await loadJobs(true);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    loadJobs(false);
+  </script>
+</body>
+</html>

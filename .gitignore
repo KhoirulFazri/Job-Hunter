@@ -1,0 +1,9 @@
+/target
+.env
+data/
+applications/
+master/master_profile.json
+master/photo.jpg
+master/*.pdf
+master/*.html
+_tmp*

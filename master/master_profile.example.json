@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "personal": {
+    "full_name": "Nama Lengkap Anda",
+    "location": "Jakarta, Indonesia (Open to Relocation)",
+    "phone": "+62 812-0000-0000",
+    "email": "email.anda@example.com",
+    "linkedin": "https://linkedin.com/in/username-anda",
+    "linkedin_display": "linkedin.com/in/username-anda",
+    "photo": "master/photo.jpg"
+  },
+  "target_tracks": [
+    "Data Analyst / BI Analyst",
+    "IT Business Analyst / System Analyst",
+    "Data Scientist / Junior AI & ML Engineer"
+  ],
+  "summaries": {
+    "general": "Ringkasan profil profesional Anda."
+  },
+  "experience": [
+    {
+      "id": "exp_1",
+      "company": "Nama Perusahaan",
+      "location": "Jakarta, Indonesia",
+      "role": "Posisi Anda",
+      "period": "2025 - Present",
+      "work_mode": "On-site",
+      "tags": ["data_analyst", "business_analyst"],
+      "bullets": [
+        "Tuliskan dampak kualitatif pekerjaan Anda tanpa angka fiktif."
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "id": "proj_1",
+      "name": "Nama Proyek Data / Aplikasi",
+      "period": "2025 - 2026",
+      "tools": ["Python", "SQL", "Tableau", "Excel"],
+      "tags": ["data_analyst"],
+      "bullets": [
+        "Ringkasan hasil proyek dan dampaknya bagi pengguna."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "institution": "Nama Universitas",
+      "location": "Indonesia",
+      "degree": "Bachelor of Informatics Engineering",
+      "period": "2022 - 2026",
+      "gpa": "3.80/4.00",
+      "specialization": "Data Analytics & Business Analysis",
+      "thesis": "Judul Tugas Akhir Anda"
+    }
+  ],
+  "skills": {
+    "data_and_bi": ["Microsoft Excel", "Google Sheets", "SQL", "Python", "Tableau", "Power BI"]
+  },
+  "languages": [
+    { "name": "Indonesian", "level": "Native" },
+    { "name": "English", "level": "Intermediate" }
+  ],
+  "certificates": [
+    {
+      "title": "Nama Sertifikat",
+      "issuer": "Instansi Penerbit",
+      "year": "2025",
+      "url": "https://example.com/certificate"
+    }
+  ],
+  "constraints": {
+    "no_fabricated_metrics": true,
+    "no_em_dash": true,
+    "impact_style": "qualitative_outcome_driven"
+  }
+}

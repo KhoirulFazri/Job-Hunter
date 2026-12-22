@@ -1,0 +1,447 @@
+use crate::db::Job;
+use regex::Regex;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
+
+pub fn sanitize_no_dashes(input: &str) -> String {
+    let s = input
+        .replace('\u{2014}', " - ")
+        .replace('\u{2013}', "-")
+        .replace("&mdash;", " - ")
+        .replace("&ndash;", "-")
+        .replace("&#8212;", " - ")
+        .replace("&#8211;", "-");
+    let re = Regex::new(r"\s+-\s+-\s+").unwrap();
+    re.replace_all(&s, " - ").to_string()
+}
+
+pub fn sanitize_json_value(val: &mut Value) {
+    match val {
+        Value::String(s) => *s = sanitize_no_dashes(s),
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                sanitize_json_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                sanitize_json_value(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_json_block(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    let candidate = if let Some(start) = trimmed.find("```json") {
+        let rest = &trimmed[start + 7..];
+        rest.find("```").map(|end| &rest[..end]).unwrap_or(rest)
+    } else if let Some(start) = trimmed.find("```") {
+        let rest = &trimmed[start + 3..];
+        rest.find("```").map(|end| &rest[..end]).unwrap_or(rest)
+    } else if let (Some(s), Some(e)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        if e > s {
+            &trimmed[s..=e]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    let mut parsed: Value = serde_json::from_str(candidate.trim())
+        .map_err(|e| format!("Gagal memparsing JSON dari Gemini: {e}"))?;
+    sanitize_json_value(&mut parsed);
+    Ok(parsed)
+}
+
+pub async fn call_gemini_json(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    temperature: f32,
+) -> Result<Value, String> {
+    if api_key.trim().is_empty() {
+        return Err("GEMINI_API_KEY belum diisi. Silakan masukkan di menu Pengaturan.".to_string());
+    }
+
+    let url = format!("{GEMINI_BASE_URL}/{model}:generateContent?key={api_key}");
+    let payload = json!({
+        "system_instruction": { "parts": [{ "text": system_prompt }] },
+        "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
+        "generationConfig": {
+            "temperature": temperature,
+            "responseMimeType": "application/json"
+        }
+    });
+
+    let resp = client
+        .post(&url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Gagal menghubungi Gemini API: {e}"))?;
+
+    let status = resp.status();
+    let body_text = resp
+        .text()
+        .await
+        .map_err(|e| format!("Gagal membaca respons Gemini API: {e}"))?;
+
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&body_text)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| body_text.chars().take(280).collect());
+        return Err(format!("Gemini API error ({status}): {msg}"));
+    }
+
+    let resp_json: Value = serde_json::from_str(&body_text)
+        .map_err(|e| format!("Respons Gemini bukan JSON valid: {e}"))?;
+    let parts = resp_json
+        .pointer("/candidates/0/content/parts")
+        .and_then(|p| p.as_array())
+        .ok_or_else(|| "Gemini tidak mengembalikan kandidat jawaban.".to_string())?;
+
+    let mut combined = String::new();
+    for p in parts {
+        if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
+            combined.push_str(t);
+        }
+    }
+    extract_json_block(&combined)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoreResult {
+    pub match_score: i32,
+    pub category: String,
+    pub verdict: String,
+    pub recommended_language: String,
+    pub strengths: Vec<String>,
+    pub gaps: Vec<String>,
+    pub interview_tips: Vec<String>,
+}
+
+pub fn heuristic_score_job(job: &Job) -> ScoreResult {
+    let text = format!("{} {}", job.title, job.description).to_lowercase();
+    let groups: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "Data Analyst / BI",
+            vec![
+                "data analyst",
+                "digital analytics",
+                "business intelligence",
+                "tableau",
+                "power bi",
+                "excel",
+                "google sheets",
+                "sql",
+                "dashboard",
+                "reporting",
+            ],
+        ),
+        (
+            "IT Business Analyst",
+            vec![
+                "business analyst",
+                "system analyst",
+                "brd",
+                "uat",
+                "requirement",
+                "process",
+                "flowchart",
+                "uml",
+            ],
+        ),
+        (
+            "Data Science / AI",
+            vec![
+                "data scientist",
+                "machine learning",
+                "ai ",
+                "llm",
+                "python",
+                "pandas",
+                "scikit",
+                "gemini",
+                "claude",
+                "chatgpt",
+            ],
+        ),
+        (
+            "IT Management Trainee",
+            vec![
+                "management trainee",
+                "mt ",
+                "odp",
+                "fresh graduate",
+                "graduate program",
+            ],
+        ),
+    ];
+
+    let mut best_cat = "Lainnya";
+    let mut best_hits = 0usize;
+    let mut matched: Vec<String> = Vec::new();
+    for (cat, kws) in &groups {
+        let mut cat_hits = 0usize;
+        for kw in kws {
+            if text.contains(kw) {
+                cat_hits += 1;
+                let clean = kw.trim().to_string();
+                if !matched.contains(&clean) {
+                    matched.push(clean);
+                }
+            }
+        }
+        if cat_hits > best_hits {
+            best_hits = cat_hits;
+            best_cat = cat;
+        }
+    }
+
+    let score = if matched.is_empty() {
+        50
+    } else {
+        (48 + (matched.len() as i32) * 6).min(92)
+    };
+    let verdict = if score >= 80 {
+        "Sangat Cocok"
+    } else if score >= 68 {
+        "Cocok"
+    } else if score >= 55 {
+        "Cukup Cocok"
+    } else {
+        "Perlu Dicek"
+    };
+
+    let is_id = ["kualifikasi", "tanggung jawab", "persyaratan", "mampu", "lulusan"]
+        .iter()
+        .any(|w| text.contains(w));
+
+    ScoreResult {
+        match_score: score,
+        category: best_cat.to_string(),
+        verdict: verdict.to_string(),
+        recommended_language: if is_id { "id" } else { "en" }.to_string(),
+        strengths: vec![
+            if matched.is_empty() {
+                "Profil dan pengalaman di master_profile.json relevan untuk ditinjau lebih lanjut.".to_string()
+            } else {
+                format!("Kecocokan kata kunci dengan profil: {}.", matched.into_iter().take(8).collect::<Vec<_>>().join(", "))
+            },
+            "Pengalaman dan proyek pada Master Profile dapat disesuaikan untuk posisi ini.".to_string(),
+        ],
+        gaps: vec![
+            "Skor sementara (mode offline). Masukkan GEMINI_API_KEY di Pengaturan untuk evaluasi mendalam dan generate CV otomatis.".to_string(),
+        ],
+        interview_tips: vec![
+            "Siapkan penjelasan jelas mengenai ketersediaan waktu mulai bekerja.".to_string(),
+            "Tonjolkan proyek dari Master Profile yang paling relevan dengan deskripsi pekerjaan ini.".to_string(),
+        ],
+    }
+}
+
+pub async fn score_job(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    profile: &Value,
+    job: &Job,
+) -> Result<ScoreResult, String> {
+    if api_key.trim().is_empty() {
+        return Ok(heuristic_score_job(job));
+    }
+
+    let system_prompt = "You are a senior Indonesian tech and data career advisor. \
+Evaluate how well the candidate matches a job listing strictly based on master_profile.json. \
+CRITICAL RULES: \
+1. NEVER use em-dash (U+2014) or en-dash (U+2013) anywhere. Use standard hyphen (-) or commas instead. \
+2. NEVER fabricate metrics, tools, or experience not in the master profile. \
+3. Write strengths, gaps, and interview_tips in concise, natural Indonesian. \
+Return ONLY valid JSON with exact keys: \
+match_score (integer 0-100), category (string), verdict (Sangat Cocok | Cocok | Cukup Cocok | Kurang Cocok), \
+recommended_language (id | en), strengths (array of 3-4 strings), gaps (array of 2-3 strings), interview_tips (array of 3 strings).";
+
+    let user_prompt = format!(
+        "MASTER PROFILE:\n{}\n\nJOB LISTING:\nTitle: {}\nCompany: {}\nLocation: {}\nSource: {}\nDescription:\n{}",
+        serde_json::to_string(profile).unwrap_or_default(),
+        job.title,
+        job.company,
+        job.location,
+        job.source,
+        job.description
+    );
+
+    let val = call_gemini_json(client, api_key, model, system_prompt, &user_prompt, 0.2).await?;
+    serde_json::from_value::<ScoreResult>(val)
+        .map_err(|e| format!("Format skor Gemini tidak sesuai: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpItem {
+    pub company: String,
+    pub location: String,
+    pub role: String,
+    pub period: String,
+    pub bullets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjItem {
+    pub name: String,
+    pub period: String,
+    pub tools: String,
+    pub bullets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillGroup {
+    pub label: String,
+    pub items: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClHighlight {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoverLetterData {
+    pub subject: String,
+    pub greeting: String,
+    pub opening: String,
+    pub bridge: String,
+    pub highlights: Vec<ClHighlight>,
+    pub motivation: String,
+    pub closing: String,
+    pub sign_off: String,
+    pub short_pitch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TailoredContent {
+    pub headline: String,
+    pub summary: String,
+    pub experience: Vec<ExpItem>,
+    pub selected_projects: Vec<ProjItem>,
+    pub additional_projects: Vec<ProjItem>,
+    pub skills_groups: Vec<SkillGroup>,
+    pub cover_letter: CoverLetterData,
+}
+
+pub async fn generate_tailored_content(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    profile: &Value,
+    job: &Job,
+    language: &str,
+) -> Result<TailoredContent, String> {
+    let lang_desc = if language == "id" {
+        "Bahasa Indonesia profesional dan natural (pertahankan istilah industri/teknis umum seperti SQL, Python, BRD, UAT, Dashboard, Tableau, Power BI, Google Sheets, Microsoft Excel)"
+    } else {
+        "Professional, concise English"
+    };
+
+    let system_prompt = format!(
+        "You are an expert ATS resume writer crafting a tailored CV and Cover Letter in {lang_desc}. \
+HARD CONSTRAINTS: \
+1. NEVER use em-dash (U+2014) or en-dash (U+2013) anywhere. Use standard hyphen (-) or commas. \
+2. NEVER invent or fabricate numbers, percentages, user counts, or tools not present in master_profile.json. \
+3. Use qualitative outcome-driven impact statements (explain what improved or was enabled without fake numbers). \
+4. Re-order experience bullets, projects, and skill categories so the most relevant items for the target job appear FIRST. \
+5. Keep ATS 1-Page content crisp so it fits strictly on 1 A4 page: up to 4 selected_projects (1 concise bullet each), \
+concise bullets for each experience entry from master_profile.json, and 4 concise skill groups. \
+6. Place remaining projects from master_profile.json into additional_projects for the 2-page Corporate CV. \
+Return ONLY valid JSON with exact schema: \
+{{\"headline\":\"...\",\"summary\":\"...\",\"experience\":[{{\"company\":\"...\",\"location\":\"...\",\"role\":\"...\",\"period\":\"...\",\"bullets\":[\"...\"]}}],\
+\"selected_projects\":[{{\"name\":\"...\",\"period\":\"...\",\"tools\":\"...\",\"bullets\":[\"...\"]}}],\
+\"additional_projects\":[{{\"name\":\"...\",\"period\":\"...\",\"tools\":\"...\",\"bullets\":[\"...\"]}}],\
+\"skills_groups\":[{{\"label\":\"...\",\"items\":\"...\"}}],\
+\"cover_letter\":{{\"subject\":\"...\",\"greeting\":\"...\",\"opening\":\"...\",\"bridge\":\"...\",\"highlights\":[{{\"title\":\"...\",\"detail\":\"...\"}}],\
+\"motivation\":\"...\",\"closing\":\"...\",\"sign_off\":\"...\",\"short_pitch\":\"...\"}}}}"
+    );
+
+    let user_prompt = format!(
+        "TARGET LANGUAGE: {}\n\nMASTER PROFILE:\n{}\n\nTARGET JOB:\nTitle: {}\nCompany: {}\nLocation: {}\nSource: {}\nDescription:\n{}",
+        language.to_uppercase(),
+        serde_json::to_string(profile).unwrap_or_default(),
+        job.title,
+        job.company,
+        job.location,
+        job.source,
+        job.description
+    );
+
+    let val = call_gemini_json(client, api_key, model, &system_prompt, &user_prompt, 0.3).await?;
+    serde_json::from_value::<TailoredContent>(val)
+        .map_err(|e| format!("Format hasil generate CV Gemini tidak sesuai: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractedJob {
+    pub title: String,
+    pub company: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtractedJobList {
+    jobs: Vec<ExtractedJob>,
+}
+
+pub async fn extract_jobs_from_text(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    raw_text: &str,
+    default_source: &str,
+) -> Result<Vec<ExtractedJob>, String> {
+    let system_prompt = "Extract all real job listings from the provided pasted text (such as Job Alert emails from LinkedIn, JobStreet, Glints, Kalibrr, or copied search results). \
+NEVER use em-dash or en-dash. Skip ads/footers. \
+Return ONLY valid JSON: {\"jobs\": [{\"title\": \"...\", \"company\": \"...\", \"location\": \"...\", \"source\": \"...\", \"url\": \"...\", \"description\": \"...\"}]}.";
+
+    let user_prompt = format!(
+        "DEFAULT SOURCE IF UNCLEAR: {default_source}\n\nRAW TEXT:\n{}",
+        raw_text.chars().take(18000).collect::<String>()
+    );
+
+    let val = call_gemini_json(client, api_key, model, system_prompt, &user_prompt, 0.1).await?;
+    let parsed = serde_json::from_value::<ExtractedJobList>(val)
+        .map_err(|e| format!("Gagal memparsing daftar lowongan dari Gemini: {e}"))?;
+
+    Ok(parsed
+        .jobs
+        .into_iter()
+        .filter(|j| !j.title.trim().is_empty() && !j.company.trim().is_empty())
+        .map(|mut j| {
+            if j.source.trim().is_empty() {
+                j.source = default_source.to_string();
+            }
+            if j.location.trim().is_empty() {
+                j.location = "Indonesia".to_string();
+            }
+            j
+        })
+        .collect())
+}
