@@ -237,6 +237,128 @@ pub async fn get_photo(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+pub struct BundleFileItem {
+    pub category: String,
+    pub name: String,
+    pub ext: String,
+    pub content_type: String,
+    pub content_base64: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+}
+
+#[derive(Deserialize)]
+pub struct BundleJobItem {
+    pub job: Job,
+    #[serde(default)]
+    pub files: Vec<BundleFileItem>,
+}
+
+#[derive(Deserialize)]
+pub struct ImportBundleReq {
+    pub master_profile: Option<Value>,
+    pub photo_base64: Option<String>,
+    #[serde(default)]
+    pub jobs: Vec<BundleJobItem>,
+}
+
+pub async fn import_bundle(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ImportBundleReq>,
+) -> Result<Json<Value>, ApiError> {
+    let mut profile_saved = false;
+    let mut photo_saved = false;
+    let mut imported_jobs = 0usize;
+    let mut imported_files = 0usize;
+
+    if let Some(prof) = req.master_profile {
+        if prof.is_object() {
+            state
+                .store
+                .save_master_profile(&prof)
+                .await
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            profile_saved = true;
+        }
+    }
+
+    if let Some(photo) = req.photo_base64 {
+        if !photo.trim().is_empty() {
+            state
+                .store
+                .save_photo_base64(&photo)
+                .await
+                .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+            photo_saved = true;
+        }
+    }
+
+    let mut existing = state
+        .store
+        .list_jobs()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    for item in req.jobs {
+        let mut incoming = item.job;
+        let existing_match = existing.iter().find(|e| {
+            e.title.trim().eq_ignore_ascii_case(incoming.title.trim())
+                && e.company.trim().eq_ignore_ascii_case(incoming.company.trim())
+        });
+
+        let saved_job = if let Some(found) = existing_match {
+            incoming.id = found.id;
+            incoming.updated_at = now_iso();
+            state
+                .store
+                .update_job(&incoming)
+                .await
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            incoming
+        } else {
+            let saved = state
+                .store
+                .insert_job(incoming)
+                .await
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            existing.push(saved.clone());
+            saved
+        };
+        imported_jobs += 1;
+
+        if let Some(neon) = &state.store.neon {
+            for f in item.files {
+                let sz = if f.size_bytes > 0 {
+                    f.size_bytes
+                } else {
+                    (f.content_base64.len() as u64 * 3) / 4
+                };
+                neon.upsert_file(
+                    saved_job.id,
+                    &f.category,
+                    &f.name,
+                    &f.ext,
+                    &f.content_type,
+                    &f.content_base64,
+                    sz,
+                )
+                .await
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                imported_files += 1;
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "profile_saved": profile_saved,
+        "photo_saved": photo_saved,
+        "imported_jobs": imported_jobs,
+        "imported_files": imported_files
+    })))
+}
+
 #[derive(Serialize)]
 pub struct JobWithFiles {
     #[serde(flatten)]

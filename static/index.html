@@ -635,6 +635,14 @@
         <button class="btn-ghost btn-sm" onclick="closeModal('profileModal')">Tutup</button>
       </div>
       <div class="modal-body">
+        <div class="info-card" style="background:#eff6ff; border-color:#bfdbfe; margin-bottom:14px;">
+          <strong style="font-size:13px; color:var(--navy); display:block; margin-bottom:4px;">Import Semua Data Lokal Sekaligus (1 Klik)</strong>
+          <div style="font-size:12.5px; color:#334155; margin-bottom:8px;">Pilih file <code>local_migration_bundle.json</code> untuk langsung memasukkan Master Profile, Pas Foto, riwayat lamaran (TOP1 Oil), beserta seluruh PDF CV &amp; Cover Letter ke Neon Postgres.</div>
+          <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+            Pilih &amp; Import local_migration_bundle.json
+            <input id="bundleFileInput" type="file" accept="application/json,.json" onchange="handleBundleImport(this)" style="display:none;" />
+          </label>
+        </div>
         <div class="info-card" style="display:flex; gap:14px; align-items:center; margin-bottom:14px;">
           <img id="profilePhotoImg" class="photo-preview" src="" alt="Pas Foto" onerror="this.style.opacity='0.3'" />
           <div style="flex:1;">
@@ -1274,6 +1282,27 @@
         } catch (e) { toast(e.message, true); }
       };
       reader.readAsDataURL(file);
+    }
+
+    function handleBundleImport(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      toast('Mengupload backup lokal ke Neon Postgres...');
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const bundle = JSON.parse(reader.result);
+          const res = await api('/api/import-bundle', { method: 'POST', body: JSON.stringify(bundle) });
+          toast(`Sukses! Masuk ${res.imported_jobs} lowongan, ${res.imported_files} file PDF/MD, profil & foto tersimpan.`);
+          closeModal('profileModal');
+          await loadJobs(false);
+        } catch (e) {
+          toast('Gagal import backup: ' + e.message, true);
+        } finally {
+          input.value = '';
+        }
+      };
+      reader.readAsText(file);
     }
 
     async function doLogin() {

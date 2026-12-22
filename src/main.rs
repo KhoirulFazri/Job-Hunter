@@ -6,6 +6,7 @@ mod neon;
 mod renderer;
 
 use axum::{
+    extract::DefaultBodyLimit,
     middleware,
     routing::{get, patch, post},
     Router,
@@ -58,6 +59,7 @@ async fn main() {
             "/api/profile/photo",
             get(handlers::get_photo).post(handlers::upload_photo),
         )
+        .route("/api/import-bundle", post(handlers::import_bundle))
         .route("/api/jobs", get(handlers::list_jobs).post(handlers::create_job))
         .route("/api/jobs/bulk-extract", post(handlers::bulk_extract_jobs))
         .route(
@@ -75,6 +77,7 @@ async fn main() {
         )
         .route("/api/files/db/:file_id", get(handlers::serve_db_file))
         .route("/api/files/*filepath", get(handlers::serve_workspace_file))
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
         .layer(CorsLayer::permissive())
         .with_state(state);
