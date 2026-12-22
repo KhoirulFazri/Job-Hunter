@@ -10,7 +10,7 @@ use crate::gemini::{
 use crate::renderer::{build_application_package_sync, list_application_files, slugify, AppFileEntry};
 use axum::{
     extract::{Path as AxumPath, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{Html, IntoResponse, Response},
     Json,
@@ -19,22 +19,114 @@ use base64::Engine;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Component;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub struct LoginAttempt {
+    pub failures: u32,
+    pub locked_until: Option<Instant>,
+}
 
 pub struct AppState {
     pub store: AppStore,
     pub http: Client,
     pub app_password: String,
     pub session_token: String,
+    pub login_limiter: Mutex<HashMap<String, LoginAttempt>>,
 }
 
 type ApiError = (StatusCode, Json<Value>);
 
 fn err_resp(status: StatusCode, msg: impl Into<String>) -> ApiError {
     (status, Json(json!({ "error": msg.into() })))
+}
+
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 pub fn compute_session_token(password: &str) -> String {
@@ -44,25 +136,30 @@ pub fn compute_session_token(password: &str) -> String {
     let salt = std::env::var("APP_SESSION_SECRET")
         .or_else(|_| std::env::var("DATABASE_URL"))
         .unwrap_or_else(|_| "job-hunter-default-salt".to_string());
-    let combined = format!("jh-v1:{password}:{salt}");
-    // Deterministic 128-bit FNV-1a double-pass hex token (survives serverless scale-to-zero)
-    let mut h1: u64 = 0xcbf29ce484222325;
-    let mut h2: u64 = 0x84222325cbf29ce4;
-    for (i, b) in combined.as_bytes().iter().enumerate() {
-        h1 ^= *b as u64;
-        h1 = h1.wrapping_mul(0x100000001b3);
-        h2 ^= (*b as u64).wrapping_add(i as u64);
-        h2 = h2.wrapping_mul(0x100000001b3);
-    }
-    format!("{h1:016x}{h2:016x}")
+    let first = sha256_bytes(format!("jh-v2:{password}:{salt}").as_bytes());
+    let mut second_in = Vec::with_capacity(64);
+    second_in.extend_from_slice(&first);
+    second_in.extend_from_slice(salt.as_bytes());
+    let digest = sha256_bytes(&second_in);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn client_key_from_headers(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "local".to_string())
 }
 
 fn is_request_authenticated(state: &AppState, headers: &HeaderMap) -> bool {
     if state.app_password.is_empty() {
-        return true;
+        return !state.store.cloud_mode;
     }
     if let Some(pw) = headers.get("x-app-password").and_then(|v| v.to_str().ok()) {
-        if pw == state.app_password {
+        if ct_eq(pw.as_bytes(), state.app_password.as_bytes()) {
             return true;
         }
     }
@@ -70,13 +167,42 @@ fn is_request_authenticated(state: &AppState, headers: &HeaderMap) -> bool {
         for part in cookie_hdr.split(';') {
             let trimmed = part.trim();
             if let Some(val) = trimmed.strip_prefix("jh_session=") {
-                if val == state.session_token {
+                if ct_eq(val.as_bytes(), state.session_token.as_bytes()) {
                     return true;
                 }
             }
         }
     }
     false
+}
+
+pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("SAMEORIGIN"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    if is_api {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, private"),
+        );
+    }
+    resp
 }
 
 pub async fn auth_middleware(
@@ -91,6 +217,13 @@ pub async fn auth_middleware(
     {
         return next.run(req).await;
     }
+    if state.store.cloud_mode && state.app_password.is_empty() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "APP_PASSWORD belum diatur pada environment cloud. Akses diblokir demi keamanan." })),
+        )
+            .into_response();
+    }
     if !is_request_authenticated(&state, req.headers()) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -102,11 +235,13 @@ pub async fn auth_middleware(
 }
 
 pub async fn auth_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
-    let auth_required = !state.app_password.is_empty();
+    let misconfigured = state.store.cloud_mode && state.app_password.is_empty();
+    let auth_required = !state.app_password.is_empty() || state.store.cloud_mode;
     let authenticated = is_request_authenticated(&state, &headers);
     Json(json!({
         "auth_required": auth_required,
         "authenticated": authenticated,
+        "misconfigured": misconfigured,
         "cloud_mode": state.store.cloud_mode,
         "db_mode": if state.store.is_neon() { "neon-postgres" } else { "local-json" }
     }))
@@ -119,18 +254,73 @@ pub struct LoginReq {
 
 pub async fn auth_login(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Response {
-    if !state.app_password.is_empty() && req.password != state.app_password {
+    if state.store.cloud_mode && state.app_password.is_empty() {
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Password salah." })),
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "APP_PASSWORD belum diatur di Vercel Environment Variables." })),
         )
             .into_response();
     }
+
+    let client_key = client_key_from_headers(&headers);
+    let now = Instant::now();
+    {
+        let mut map = state.login_limiter.lock().unwrap();
+        if let Some(entry) = map.get(&client_key) {
+            if let Some(until) = entry.locked_until {
+                if now < until {
+                    let secs = (until - now).as_secs().max(1);
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "error": format!("Terlalu banyak percobaan gagal. Coba lagi dalam {secs} detik.") })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        // Prevent unbounded memory growth
+        if map.len() > 256 {
+            map.retain(|_, v| v.locked_until.map(|u| now < u).unwrap_or(false));
+        }
+    }
+
+    if !state.app_password.is_empty()
+        && !ct_eq(req.password.as_bytes(), state.app_password.as_bytes())
+    {
+        let locked_secs = {
+            let mut map = state.login_limiter.lock().unwrap();
+            let entry = map.entry(client_key).or_insert(LoginAttempt {
+                failures: 0,
+                locked_until: None,
+            });
+            entry.failures += 1;
+            if entry.failures >= 5 {
+                entry.locked_until = Some(Instant::now() + Duration::from_secs(120));
+                entry.failures = 0;
+                Some(120u64)
+            } else {
+                None
+            }
+        };
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let msg = match locked_secs {
+            Some(s) => format!("Password salah 5 kali. Login dikunci selama {s} detik."),
+            None => "Password salah.".to_string(),
+        };
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response();
+    }
+
+    {
+        let mut map = state.login_limiter.lock().unwrap();
+        map.remove(&client_key);
+    }
+
     let secure_flag = if state.store.cloud_mode { "; Secure" } else { "" };
     let cookie = format!(
-        "jh_session={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{}",
+        "jh_session={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000{}",
         state.session_token, secure_flag
     );
     (
@@ -141,12 +331,13 @@ pub async fn auth_login(
         .into_response()
 }
 
-pub async fn auth_logout() -> Response {
+pub async fn auth_logout(State(state): State<Arc<AppState>>) -> Response {
+    let secure_flag = if state.store.cloud_mode { "; Secure" } else { "" };
     (
         StatusCode::OK,
         [(
             header::SET_COOKIE,
-            "jh_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".to_string(),
+            format!("jh_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure_flag}"),
         )],
         Json(json!({ "authenticated": false })),
     )

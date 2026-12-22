@@ -12,13 +12,15 @@ use axum::{
     Router,
 };
 use db::{load_dotenv, AppStore};
-use handlers::{auth_middleware, compute_session_token, AppState};
+use handlers::{
+    auth_middleware, compute_session_token, security_headers_middleware, AppState,
+};
 use reqwest::Client;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tower_http::cors::CorsLayer;
 
 #[tokio::main]
 async fn main() {
@@ -43,6 +45,7 @@ async fn main() {
         http,
         app_password: app_password.clone(),
         session_token,
+        login_limiter: Mutex::new(HashMap::new()),
     });
 
     let app = Router::new()
@@ -79,7 +82,7 @@ async fn main() {
         .route("/api/files/*filepath", get(handlers::serve_workspace_file))
         .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(security_headers_middleware))
         .with_state(state);
 
     let default_port = if cloud_mode { 80 } else { 8080 };

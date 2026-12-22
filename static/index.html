@@ -754,7 +754,14 @@
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeUrl(u) {
+      const s = String(u || '').trim();
+      if (/^https?:\/\//i.test(s) || s.startsWith('/api/')) return s;
+      return '';
     }
 
     function scoreClass(score) {
@@ -853,7 +860,7 @@
               <span class="badge tag-src">${esc(j.location)}</span>
               ${pdfCount ? `<span class="badge score-high">${pdfCount} PDF</span>` : ''}
             </div>
-            ${j.url ? `<div style="margin-top:6px;"><a href="${esc(j.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="font-size:11.5px; color:#2563eb; font-weight:600; text-decoration:underline; word-break:break-all;">Buka Link Lowongan (${esc(j.source)}) &rarr;</a></div>` : ''}
+            ${safeUrl(j.url) ? `<div style="margin-top:6px;"><a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="font-size:11.5px; color:#2563eb; font-weight:600; text-decoration:underline; word-break:break-all;">Buka Link Lowongan (${esc(j.source)}) &rarr;</a></div>` : ''}
           </div>
         `;
       }).join('');
@@ -875,16 +882,18 @@
 
       const files = job.files || [];
       const filesHtml = files.length
-        ? `<div class="file-list">${files.map(f => `
+        ? `<div class="file-list">${files.map((f, idx) => {
+            const furl = safeUrl(f.rel_url);
+            return `
             <div class="file-item">
               <div class="file-cat">${esc(f.category)} (${esc(f.ext.toUpperCase())})</div>
               <div class="file-name">${esc(f.name)}</div>
               <div class="file-actions">
-                <button class="btn-navy btn-sm" onclick="previewFile('${esc(f.rel_url)}', '${esc(f.name)}')">Preview</button>
-                <a class="btn btn-outline btn-sm" href="${esc(f.rel_url)}" download="${esc(f.name)}">Download</a>
+                <button class="btn-navy btn-sm" onclick="previewJobFile(${job.id}, ${idx})">Preview</button>
+                <a class="btn btn-outline btn-sm" href="${esc(furl)}" download="${esc(f.name)}">Download</a>
               </div>
-            </div>
-          `).join('')}</div>`
+            </div>`;
+          }).join('')}</div>`
         : '<div class="info-card" style="color:var(--muted); font-size:13px;">Belum ada PDF yang digenerate untuk lowongan ini. Klik tombol <strong>Generate CV + Cover Letter</strong> di atas.</div>';
 
       const strengths = (job.strengths || []).map(s => `<li>${esc(s)}</li>`).join('') || '<li>Belum dinilai.</li>';
@@ -896,12 +905,12 @@
           <div>
             <div class="detail-title">${esc(job.title)}</div>
             <div class="detail-sub"><strong>${esc(job.company)}</strong> &nbsp;|&nbsp; ${esc(job.location)} &nbsp;|&nbsp; Sumber: ${esc(job.source)} &nbsp;|&nbsp; Kategori: ${esc(job.category)}</div>
-            ${job.url ? `
+            ${safeUrl(job.url) ? `
               <div style="margin-top:8px; padding:7px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:7px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-                <a href="${esc(job.url)}" target="_blank" rel="noopener" style="font-size:12.5px; color:#1d4ed8; font-weight:600; word-break:break-all;">${esc(job.url)}</a>
+                <a href="${esc(safeUrl(job.url))}" target="_blank" rel="noopener noreferrer" style="font-size:12.5px; color:#1d4ed8; font-weight:600; word-break:break-all;">${esc(safeUrl(job.url))}</a>
                 <div style="display:flex; gap:6px; flex-shrink:0;">
-                  <a class="btn btn-primary btn-sm" href="${esc(job.url)}" target="_blank" rel="noopener">Buka &amp; Lamar &rarr;</a>
-                  <button class="btn-outline btn-sm" onclick="copyText('${esc(job.url)}', 'Link lowongan disalin.')">Salin Link</button>
+                  <a class="btn btn-primary btn-sm" href="${esc(safeUrl(job.url))}" target="_blank" rel="noopener noreferrer">Buka &amp; Lamar &rarr;</a>
+                  <button class="btn-outline btn-sm" onclick="copyJobUrl(${job.id})">Salin Link</button>
                 </div>
               </div>` : ''}
             <div style="margin-top:8px; display:flex; gap:7px; flex-wrap:wrap;">
@@ -1049,8 +1058,19 @@
       navigator.clipboard.writeText(text).then(() => toast('Cover letter berhasil disalin ke clipboard.'));
     }
 
-    function copyText(text, msg) {
-      navigator.clipboard.writeText(text).then(() => toast(msg || 'Teks disalin.'));
+    function copyJobUrl(id) {
+      const job = allJobs.find(j => j.id === id);
+      if (!job || !job.url) return;
+      navigator.clipboard.writeText(job.url).then(() => toast('Link lowongan disalin.'));
+    }
+
+    function previewJobFile(jobId, idx) {
+      const job = allJobs.find(j => j.id === jobId);
+      const f = job && job.files && job.files[idx];
+      if (!f) return;
+      const furl = safeUrl(f.rel_url);
+      if (!furl) return;
+      previewFile(furl, f.name);
     }
 
     function copyAntigravityPrompt(id) {
@@ -1170,7 +1190,7 @@
           box.innerHTML = `<div class="info-card" style="background:#f0fdf4; border-color:#bbf7d0;">
             <strong style="font-size:12px; color:var(--green); display:block; margin-bottom:6px;">HASIL BARU (${res.added_count} LOWONGAN MASUK ANTREAN)</strong>
             <ul style="margin-left:16px; font-size:12.5px;">
-              ${res.jobs.map(j => `<li><strong>${esc(j.title)}</strong> (${esc(j.company)} - ${esc(j.location)}) ${j.url ? `<a href="${esc(j.url)}" target="_blank" rel="noopener" style="color:#1d4ed8; font-weight:600;">[Buka Link &rarr;]</a>` : ''}</li>`).join('')}
+              ${res.jobs.map(j => `<li><strong>${esc(j.title)}</strong> (${esc(j.company)} - ${esc(j.location)}) ${safeUrl(j.url) ? `<a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8; font-weight:600;">[Buka Link &rarr;]</a>` : ''}</li>`).join('')}
             </ul>
           </div>`;
         } else {
