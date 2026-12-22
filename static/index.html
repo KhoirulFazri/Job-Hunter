@@ -890,7 +890,7 @@
               <div class="file-name">${esc(f.name)}</div>
               <div class="file-actions">
                 <button class="btn-navy btn-sm" onclick="previewJobFile(${job.id}, ${idx})">Preview</button>
-                <a class="btn btn-outline btn-sm" href="${esc(furl)}" download="${esc(f.name)}">Download</a>
+                <button class="btn-outline btn-sm" onclick="downloadJobFile(${job.id}, ${idx})">Download</button>
               </div>
             </div>`;
           }).join('')}</div>`
@@ -1090,17 +1090,66 @@
       navigator.clipboard.writeText(prompt).then(() => toast('Prompt disalin! Tinggal paste ke chat Antigravity.'));
     }
 
-    function previewFile(url, name) {
-      document.getElementById('pdfModalTitle').textContent = name;
-      document.getElementById('pdfOpenTab').href = url;
-      document.getElementById('pdfFrame').src = url;
-      openModal('pdfModal');
+    let activeBlobUrl = null;
+
+    async function downloadJobFile(jobId, idx) {
+      const job = allJobs.find(j => j.id === jobId);
+      const f = job && job.files && job.files[idx];
+      if (!f) return;
+      const furl = safeUrl(f.rel_url);
+      if (!furl) return;
+      try {
+        const res = await fetch(furl, { credentials: 'same-origin' });
+        if (res.status === 401) {
+          document.getElementById('loginOverlay').classList.add('show');
+          toast('Sesi kedaluwarsa. Silakan login kembali.', true);
+          return;
+        }
+        if (!res.ok) throw new Error('Gagal mengunduh file (' + res.status + ')');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = f.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function previewFile(url, name) {
+      try {
+        toast('Memuat dokumen...');
+        const res = await fetch(url, { credentials: 'same-origin' });
+        if (res.status === 401) {
+          document.getElementById('loginOverlay').classList.add('show');
+          toast('Sesi kedaluwarsa. Silakan login kembali.', true);
+          return;
+        }
+        if (!res.ok) throw new Error('Gagal memuat dokumen (' + res.status + ')');
+        const blob = await res.blob();
+        if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
+        activeBlobUrl = URL.createObjectURL(blob);
+        document.getElementById('pdfModalTitle').textContent = name;
+        document.getElementById('pdfOpenTab').href = activeBlobUrl;
+        document.getElementById('pdfFrame').src = activeBlobUrl;
+        openModal('pdfModal');
+      } catch (e) {
+        toast(e.message, true);
+      }
     }
 
     function openModal(id) { document.getElementById(id).classList.add('open'); }
     function closeModal(id) {
       document.getElementById(id).classList.remove('open');
-      if (id === 'pdfModal') document.getElementById('pdfFrame').src = '';
+      if (id === 'pdfModal') {
+        document.getElementById('pdfFrame').src = '';
+        if (activeBlobUrl) {
+          URL.revokeObjectURL(activeBlobUrl);
+          activeBlobUrl = null;
+        }
+      }
     }
 
     function openAddModal() {

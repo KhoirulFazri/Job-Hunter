@@ -320,7 +320,7 @@ pub async fn auth_login(
 
     let secure_flag = if state.store.cloud_mode { "; Secure" } else { "" };
     let cookie = format!(
-        "jh_session={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000{}",
+        "jh_session={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{}",
         state.session_token, secure_flag
     );
     (
@@ -337,7 +337,7 @@ pub async fn auth_logout(State(state): State<Arc<AppState>>) -> Response {
         StatusCode::OK,
         [(
             header::SET_COOKIE,
-            format!("jh_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure_flag}"),
+            format!("jh_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure_flag}"),
         )],
         Json(json!({ "authenticated": false })),
     )
