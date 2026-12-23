@@ -1717,10 +1717,14 @@
               ${btnArea}
             </div>`;
         }
+        const retryHtml = m.retryPayload
+          ? `<div style="margin-top:6px;"><button type="button" class="btn-outline btn-sm" onclick="retrySkillChat(${idx})">Coba Kirim Ulang</button></div>`
+          : '';
         return `
           <div class="chat-row ${m.role === 'user' ? 'user' : 'assistant'}">
             ${imgsHtml}
             <div class="chat-bubble">${esc(m.text)}</div>
+            ${retryHtml}
             ${patchHtml}
           </div>`;
       }).join('');
@@ -1780,13 +1784,26 @@
         chatMessages.push({
           role: 'assistant',
           text: 'Maaf, terjadi kendala: ' + e.message,
-          has_patch: false
+          has_patch: false,
+          retryPayload: { text, imgs }
         });
       } finally {
         btn.disabled = false;
         btn.textContent = 'Kirim';
         renderChatMessages();
       }
+    }
+
+    function retrySkillChat(msgIdx) {
+      const msg = chatMessages[msgIdx];
+      if (!msg || !msg.retryPayload) return;
+      const { text, imgs } = msg.retryPayload;
+      // Remove failed assistant bubble and the preceding user bubble so it doesn't duplicate
+      chatMessages.splice(Math.max(0, msgIdx - 1), 2);
+      document.getElementById('chatInput').value = text || '';
+      chatImages = (imgs || []).slice(0, 2);
+      renderChatImgThumbs();
+      sendSkillChat();
     }
 
     async function applyChatPatch(msgIdx, btn) {

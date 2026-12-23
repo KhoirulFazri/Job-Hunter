@@ -138,6 +138,89 @@ pub async fn call_gemini_json(
     .await
 }
 
+fn pick_fallback_models(available: &[String], primary: &str) -> Vec<String> {
+    let mut candidates: Vec<&String> = available
+        .iter()
+        .filter(|m| {
+            let low = m.to_lowercase();
+            !m.eq_ignore_ascii_case(primary)
+                && low.starts_with("gemini-")
+                && !low.contains("2.5")
+                && !low.contains("embedding")
+                && !low.contains("tts")
+                && !low.contains("image")
+                && !low.contains("vision")
+                && !low.contains("audio")
+                && !low.contains("robotics")
+                && !low.contains("computer-use")
+        })
+        .collect();
+
+    candidates.sort_by_key(|m| {
+        let low = m.to_lowercase();
+        if low.contains("flash-lite") {
+            0
+        } else if low.contains("flash") {
+            1
+        } else if low.contains("hydrogen") || low.contains("lite") {
+            2
+        } else {
+            3
+        }
+    });
+
+    candidates.into_iter().take(3).cloned().collect()
+}
+
+async fn send_single_gemini_call(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    payload: &Value,
+) -> Result<Value, (u16, String)> {
+    let url = format!("{GEMINI_BASE_URL}/{model}:generateContent");
+    let resp = client
+        .post(&url)
+        .header("x-goog-api-key", api_key)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| (0u16, format!("Gagal menghubungi Gemini API ({model}): {e}")))?;
+
+    let status = resp.status();
+    let body_text = resp
+        .text()
+        .await
+        .map_err(|e| (status.as_u16(), format!("Gagal membaca respons Gemini API: {e}")))?;
+
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&body_text)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| body_text.chars().take(280).collect());
+        return Err((status.as_u16(), format!("Gemini API error ({status}): {msg}")));
+    }
+
+    let resp_json: Value = serde_json::from_str(&body_text)
+        .map_err(|e| (200u16, format!("Respons Gemini bukan JSON valid: {e}")))?;
+    let parts = resp_json
+        .pointer("/candidates/0/content/parts")
+        .and_then(|p| p.as_array())
+        .ok_or_else(|| (200u16, "Gemini tidak mengembalikan kandidat jawaban.".to_string()))?;
+
+    let mut combined = String::new();
+    for p in parts {
+        if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
+            combined.push_str(t);
+        }
+    }
+    extract_json_block(&combined).map_err(|e| (200u16, e))
+}
+
 pub async fn call_gemini_multimodal_json(
     client: &Client,
     api_key: &str,
@@ -152,7 +235,6 @@ pub async fn call_gemini_multimodal_json(
     }
 
     let _ = temperature;
-    let url = format!("{GEMINI_BASE_URL}/{model}:generateContent");
     let mut user_parts = vec![json!({ "text": user_prompt })];
     for (mime, b64) in images {
         user_parts.push(json!({
@@ -171,46 +253,44 @@ pub async fn call_gemini_multimodal_json(
         }
     });
 
-    let resp = client
-        .post(&url)
-        .header("x-goog-api-key", api_key)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Gagal menghubungi Gemini API: {e}"))?;
+    // Attempt 1 on preferred model
+    let first_err = match send_single_gemini_call(client, api_key, model, &payload).await {
+        Ok(val) => return Ok(val),
+        Err((code, msg)) => {
+            if !matches!(code, 429 | 500 | 502 | 503 | 504) {
+                return Err(msg);
+            }
+            (code, msg)
+        }
+    };
 
-    let status = resp.status();
-    let body_text = resp
-        .text()
-        .await
-        .map_err(|e| format!("Gagal membaca respons Gemini API: {e}"))?;
-
-    if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&body_text)
-            .ok()
-            .and_then(|v| {
-                v.pointer("/error/message")
-                    .and_then(|m| m.as_str())
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_else(|| body_text.chars().take(280).collect());
-        return Err(format!("Gemini API error ({status}): {msg}"));
-    }
-
-    let resp_json: Value = serde_json::from_str(&body_text)
-        .map_err(|e| format!("Respons Gemini bukan JSON valid: {e}"))?;
-    let parts = resp_json
-        .pointer("/candidates/0/content/parts")
-        .and_then(|p| p.as_array())
-        .ok_or_else(|| "Gemini tidak mengembalikan kandidat jawaban.".to_string())?;
-
-    let mut combined = String::new();
-    for p in parts {
-        if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
-            combined.push_str(t);
+    // Attempt 2 on preferred model after short backoff for transient 503/5xx spikes
+    let mut last_err = first_err.1;
+    if matches!(first_err.0, 500 | 502 | 503 | 504) {
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        match send_single_gemini_call(client, api_key, model, &payload).await {
+            Ok(val) => return Ok(val),
+            Err((_, msg)) => last_err = msg,
         }
     }
-    extract_json_block(&combined)
+
+    // Automatic fallback to another available Gemini model in the same account
+    if let Ok(avail) = list_available_models(client, api_key).await {
+        for fb_model in pick_fallback_models(&avail, model) {
+            match send_single_gemini_call(client, api_key, &fb_model, &payload).await {
+                Ok(val) => return Ok(val),
+                Err((code, msg)) => {
+                    if !matches!(code, 404 | 429 | 500 | 502 | 503 | 504) {
+                        last_err = msg;
+                    }
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "{last_err} (Server Google Gemini sedang padat sementara, sudah dicoba ulang + model cadangan. Silakan klik Coba Kirim Ulang beberapa detik lagi.)"
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -885,4 +965,26 @@ Return ONLY valid JSON with exact schema: \
         res.has_patch = false;
     }
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_healthy_fallback_models_in_priority_order() {
+        let avail = vec![
+            "gemini-4-hydrogen".to_string(),
+            "gemini-2.5-flash".to_string(),
+            "gemini-3.6-pro".to_string(),
+            "gemini-3.6-flash".to_string(),
+            "gemini-3.5-flash-lite".to_string(),
+            "gemini-embedding-001".to_string(),
+        ];
+        let fb = pick_fallback_models(&avail, "gemini-4-hydrogen");
+        assert_eq!(fb[0], "gemini-3.5-flash-lite");
+        assert_eq!(fb[1], "gemini-3.6-flash");
+        assert_eq!(fb[2], "gemini-3.6-pro");
+        assert!(!fb.iter().any(|m| m == "gemini-4-hydrogen" || m.contains("2.5")));
+    }
 }
