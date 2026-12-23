@@ -728,3 +728,161 @@ recommended_language (id | en), strengths (array of 3-4 strings), gaps (array of
     parsed.match_score = parsed.match_score.clamp(0, 100);
     Ok(parsed)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatTurn {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProfileSkillAdd {
+    pub category: String,
+    #[serde(default)]
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProfileExpBulletAdd {
+    pub company_or_id: String,
+    #[serde(default)]
+    pub bullets: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProfileProjectAdd {
+    pub name: String,
+    #[serde(default)]
+    pub period: String,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub bullets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProfileSummaryPatch {
+    pub track: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProfileUpgradePatch {
+    #[serde(default)]
+    pub add_skills: Vec<ProfileSkillAdd>,
+    #[serde(default)]
+    pub add_experience_bullets: Vec<ProfileExpBulletAdd>,
+    #[serde(default)]
+    pub add_projects: Vec<ProfileProjectAdd>,
+    #[serde(default)]
+    pub update_summaries: Vec<ProfileSummaryPatch>,
+}
+
+impl ProfileUpgradePatch {
+    pub fn is_empty(&self) -> bool {
+        self.add_skills.iter().all(|s| s.items.is_empty())
+            && self.add_experience_bullets.iter().all(|e| e.bullets.is_empty() && e.tags.is_empty())
+            && self.add_projects.is_empty()
+            && self.update_summaries.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileChatResult {
+    pub reply: String,
+    #[serde(default)]
+    pub has_patch: bool,
+    #[serde(default)]
+    pub patch_summary: Vec<String>,
+    #[serde(default)]
+    pub patch: ProfileUpgradePatch,
+}
+
+pub async fn chat_upgrade_profile(
+    client: &Client,
+    api_key: &str,
+    model: &str,
+    profile: &Value,
+    job: Option<&Job>,
+    history: &[ChatTurn],
+    user_message: &str,
+    images: &[(String, String)],
+) -> Result<ProfileChatResult, String> {
+    let system_prompt = "You are a senior Indonesian tech & data career coach integrated into Job Hunter Dashboard. \
+Your job is to help the candidate honestly discover, frame, and upgrade their Master Profile (master_profile.json) with real skills, internship contributions, and projects relevant to target job openings. \
+HARD RULES: \
+1. NEVER use em-dash (U+2014) or en-dash (U+2013) anywhere. Use standard hyphen (-) or commas instead. \
+2. NEVER fabricate numbers, percentages, tools, or experiences the user did not actually do or already have in master_profile.json. Use qualitative outcome-driven phrasing. \
+3. Write `reply` and `patch_summary` in warm, clear, concise Indonesian. \
+4. Write `patch` entries (`bullets`, `items`, `update_summaries`) in crisp, ATS-friendly professional English matching the existing style of master_profile.json. \
+5. ONLY set `has_patch: true` and populate `patch` when the user shares concrete real experience, tools, coursework, or projects to add/update (or explicitly asks to apply a drafted upgrade). If the user is only asking for gap analysis or advice, set `has_patch: false`, leave `patch` empty, and ask specific questions to uncover real unrecorded experience. \
+6. In `add_skills`, use existing skill keys from master_profile.json whenever possible (programming_data_and_ai_ml, business_process_and_documentation, visualization_and_bi, modeling_and_project_tools, productivity_tools, soft_skills). \
+7. In `add_experience_bullets`, set `company_or_id` to the exact `id` from master_profile.json matching where the experience happened. \
+Return ONLY valid JSON with exact schema: \
+{\"reply\":\"...\",\"has_patch\":true,\"patch_summary\":[\"...\"],\"patch\":{\"add_skills\":[{\"category\":\"programming_data_and_ai_ml\",\"items\":[\"...\"]}],\"add_experience_bullets\":[{\"company_or_id\":\"exp_id\",\"bullets\":[\"...\"],\"tags\":[\"ai\",\"llm\"]}],\"add_projects\":[{\"name\":\"...\",\"period\":\"2026\",\"tools\":[\"...\"],\"tags\":[\"...\"],\"bullets\":[\"...\"]}],\"update_summaries\":[{\"track\":\"ai_ml_engineer\",\"text\":\"...\"}]}}";
+
+    let job_ctx = match job {
+        Some(j) => format!(
+            "SELECTED TARGET JOB:\nTitle: {}\nCompany: {}\nLocation: {}\nMatch Score: {:?}\nStrengths: {:?}\nGaps: {:?}\nDescription:\n{}\n",
+            j.title,
+            j.company,
+            j.location,
+            j.match_score,
+            j.strengths,
+            j.gaps,
+            j.description.chars().take(4000).collect::<String>()
+        ),
+        None => "SELECTED TARGET JOB: (none selected; general profile upgrade mode)\n".to_string(),
+    };
+
+    let hist_text = if history.is_empty() {
+        "(start of conversation)".to_string()
+    } else {
+        history
+            .iter()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|t| {
+                format!(
+                    "{}: {}",
+                    if t.role == "user" { "USER" } else { "COACH" },
+                    t.text.chars().take(1200).collect::<String>()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let user_prompt = format!(
+        "CURRENT MASTER PROFILE:\n{}\n\n{}\nCONVERSATION HISTORY:\n{}\n\nLATEST USER MESSAGE:\n{}",
+        serde_json::to_string(profile).unwrap_or_default(),
+        job_ctx,
+        hist_text,
+        user_message.chars().take(4000).collect::<String>()
+    );
+
+    let val = call_gemini_multimodal_json(
+        client,
+        api_key,
+        model,
+        system_prompt,
+        &user_prompt,
+        images,
+        0.25,
+    )
+    .await?;
+
+    let mut res = serde_json::from_value::<ProfileChatResult>(val)
+        .map_err(|e| format!("Format respons chatbot Gemini tidak sesuai: {e}"))?;
+    if res.patch.is_empty() {
+        res.has_patch = false;
+    }
+    Ok(res)
+}

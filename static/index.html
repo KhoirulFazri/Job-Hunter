@@ -492,6 +492,121 @@
       justify-content: center;
     }
 
+    .chat-modal {
+      width: min(820px, 100%);
+      height: min(86vh, 760px);
+    }
+    .chat-ctx-bar {
+      padding: 8px 18px;
+      background: #eff6ff;
+      border-bottom: 1px solid #bfdbfe;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--navy);
+      flex-wrap: wrap;
+    }
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: #f8fafc;
+    }
+    .chat-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 88%;
+    }
+    .chat-row.user {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+    .chat-row.assistant {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+    .chat-bubble {
+      padding: 10px 13px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .chat-row.user .chat-bubble {
+      background: var(--navy);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .chat-row.assistant .chat-bubble {
+      background: #fff;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+    .chat-patch-card {
+      margin-top: 8px;
+      padding: 11px 13px;
+      background: #f0fdf4;
+      border: 1px solid #86efac;
+      border-radius: 10px;
+      font-size: 12.5px;
+      color: #14532d;
+      width: 100%;
+    }
+    .chat-patch-card ul {
+      margin: 6px 0 8px 16px;
+    }
+    .chat-patch-card li { margin-bottom: 4px; }
+    .chat-patch-detail {
+      background: #fff;
+      border: 1px solid #bbf7d0;
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: #1e293b;
+      margin-bottom: 8px;
+      max-height: 160px;
+      overflow-y: auto;
+    }
+    .chat-chips {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 8px 18px 0;
+      background: #fff;
+      border-top: 1px solid var(--border);
+    }
+    .chat-chip {
+      font-size: 11.5px;
+      padding: 5px 9px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: var(--navy);
+      border: 1px solid #cbd5e1;
+      cursor: pointer;
+    }
+    .chat-chip:hover { background: #e2e8f0; }
+    .chat-composer {
+      padding: 10px 18px 14px;
+      background: #fff;
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+    }
+    .chat-composer textarea {
+      flex: 1;
+      resize: none;
+      min-height: 44px;
+      max-height: 110px;
+      font-size: 13px;
+    }
+
     @media (max-width: 960px) {
       .kpi-grid { grid-template-columns: repeat(2, 1fr); }
       .workspace { grid-template-columns: 1fr; }
@@ -513,6 +628,7 @@
     </div>
     <div class="topbar-actions">
       <button class="btn-primary" onclick="openAddModal()">+ Tambah Lowongan</button>
+      <button class="btn-ghost" onclick="openSkillChat(selectedId)">AI Upgrade Skill</button>
       <button class="btn-ghost" onclick="openFetchModal()">Cari Lowongan Otomatis</button>
       <button class="btn-ghost" onclick="openProfileModal()">Profil &amp; Foto</button>
       <button class="btn-ghost" onclick="openSettingsModal()">Pengaturan (API Key)</button>
@@ -874,6 +990,35 @@
     </div>
   </div>
 
+  <!-- Modal: AI Skill & Profile Upgrade Chatbot -->
+  <div id="chatModal" class="modal-backdrop">
+    <div class="modal chat-modal">
+      <div class="modal-head">
+        <h3>AI Coach - Upgrade Skill &amp; Master Profile</h3>
+        <div style="display:flex; gap:8px;">
+          <button class="btn-ghost btn-sm" onclick="resetSkillChat()">Reset Chat</button>
+          <button class="btn-ghost btn-sm" onclick="closeModal('chatModal')">Tutup</button>
+        </div>
+      </div>
+      <div id="chatJobCtx" class="chat-ctx-bar"></div>
+      <div id="chatMessages" class="chat-stream"></div>
+      <div class="chat-chips">
+        <button type="button" class="chat-chip" onclick="useChatChip('Cek celah skill saya untuk lowongan ini dan tanyakan pengalaman nyata yang bisa saya tambahkan.')">Cek celah skill lowongan ini</button>
+        <button type="button" class="chat-chip" onclick="useChatChip('Saat magang saya membantu mentor update data user manual dan knowledge base untuk LLM / NotebookLM. Tolong upgrade Master Profile saya.')">Tambah pengalaman magang LLM</button>
+        <button type="button" class="chat-chip" onclick="useChatChip('Saya punya pengalaman proyek / tools tambahan yang belum tercatat di Master Profile, bantu saya masukkan dengan rapi.')">Tambah skill / proyek baru</button>
+      </div>
+      <div id="chatImgThumbs" class="poster-thumbs" style="padding:0 18px; margin-top:6px; background:#fff;"></div>
+      <div class="chat-composer">
+        <label class="btn btn-outline btn-sm" style="cursor:pointer; margin:0; height:40px;" title="Lampirkan screenshot poster lowongan (atau Ctrl+V)">
+          + Poster
+          <input type="file" accept="image/*" multiple style="display:none;" onchange="handleChatImageFiles(this.files); this.value='';" />
+        </label>
+        <textarea id="chatInput" rows="2" placeholder="Ceritakan pengalaman magang, proyek, atau skill nyata yang mau ditambahkan ke Master Profile... (Enter untuk kirim)" onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); sendSkillChat(); }"></textarea>
+        <button id="btnSendChat" class="btn-primary" style="height:40px;" onclick="sendSkillChat()">Kirim</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: PDF Preview -->
   <div id="pdfModal" class="modal-backdrop">
     <div class="modal modal-xl">
@@ -1079,6 +1224,7 @@
                 </div>
               </div>` : ''}
             <div style="margin-top:8px; display:flex; gap:7px; flex-wrap:wrap;">
+              <button class="btn-primary btn-sm" onclick="openSkillChat(${job.id})">Upgrade Skill (Chat AI)</button>
               <button class="btn-outline btn-sm" onclick="rescoreJob(${job.id}, this)">Skor Ulang AI</button>
               <button class="btn-outline btn-sm" onclick="copyAntigravityPrompt(${job.id})">Salin Prompt untuk Chat Antigravity</button>
               ${!isCloudMode ? `<button class="btn-outline btn-sm" onclick="openFolder(${job.id})">Buka Folder Lokal</button>` : ''}
@@ -1125,6 +1271,9 @@
             <div class="info-card">
               <strong style="font-size:12px; color:var(--amber); display:block; margin-bottom:5px;">CELAH &amp; CATATAN</strong>
               <ul>${gaps}</ul>
+              <div style="margin-top:8px;">
+                <button class="btn-outline btn-sm" onclick="openSkillChat(${job.id})">Punya pengalaman terkait? Upgrade profil via Chat AI &rarr;</button>
+              </div>
             </div>
           </div>
           <div class="info-card" style="margin-top:10px;">
@@ -1432,12 +1581,250 @@
       }
       if (!imgFiles.length) return;
       e.preventDefault();
+      if (document.getElementById('chatModal').classList.contains('open')) {
+        handleChatImageFiles(imgFiles);
+        return;
+      }
       const modalOpen = document.getElementById('addModal').classList.contains('open');
       if (!modalOpen || addMode !== 'url') {
         openAddModal('url');
       }
       handlePosterFiles(imgFiles);
     });
+
+    let chatJobId = null;
+    let chatMessages = [];
+    let chatImages = [];
+
+    function openSkillChat(jobId = null) {
+      if (jobId !== undefined) chatJobId = jobId;
+      renderChatContextBar();
+      if (!chatMessages.length) {
+        const job = allJobs.find(j => j.id === chatJobId);
+        const intro = job
+          ? `Halo! Saya siap bantu upgrade Master Profile kamu untuk posisi "${job.title}" di ${job.company}.\n\nCeritakan pengalaman magang, proyek kuliah, atau tools nyata yang pernah kamu pakai (atau lampirkan screenshot poster), nanti saya rapikan jadi poin CV profesional tanpa angka palsu dan kamu tinggal klik 1 tombol untuk menyimpannya ke Master Profile.`
+          : 'Halo! Saya AI Coach untuk upgrade Master Profile kamu.\n\nCeritakan pengalaman magang, proyek, atau skill baru yang pernah kamu kerjakan (bisa juga tempel/upload screenshot poster lowongan di sini), nanti saya bantu susun poinnya dan simpan langsung ke Master Profile di database.';
+        chatMessages.push({ role: 'assistant', text: intro, has_patch: false, patch: null, patch_summary: [], applied: false });
+      }
+      renderChatMessages();
+      openModal('chatModal');
+      setTimeout(() => document.getElementById('chatInput').focus(), 60);
+    }
+
+    function detachChatJob() {
+      chatJobId = null;
+      renderChatContextBar();
+    }
+
+    function resetSkillChat() {
+      chatMessages = [];
+      chatImages = [];
+      renderChatImgThumbs();
+      openSkillChat(chatJobId);
+    }
+
+    function renderChatContextBar() {
+      const bar = document.getElementById('chatJobCtx');
+      if (!bar) return;
+      const job = allJobs.find(j => j.id === chatJobId);
+      if (job) {
+        bar.innerHTML = `
+          <div><strong>Konteks Lowongan:</strong> ${esc(job.title)} (${esc(job.company)}) ${job.match_score != null ? '- Skor ' + job.match_score + '%' : ''}</div>
+          <button type="button" class="btn-outline btn-sm" onclick="detachChatJob()">Lepas Konteks</button>
+        `;
+      } else {
+        bar.innerHTML = `<div><strong>Mode Umum:</strong> Upgrade Master Profile (bisa tempel screenshot poster lowongan langsung di sini dengan Ctrl+V)</div>`;
+      }
+    }
+
+    function renderChatImgThumbs() {
+      const box = document.getElementById('chatImgThumbs');
+      if (!box) return;
+      box.innerHTML = chatImages.map((src, idx) => `
+        <div class="poster-thumb" style="width:62px; height:76px;">
+          <img src="${src}" alt="Lampiran ${idx + 1}" />
+          <button type="button" title="Hapus" onclick="chatImages.splice(${idx}, 1); renderChatImgThumbs();">&times;</button>
+        </div>
+      `).join('');
+    }
+
+    async function handleChatImageFiles(fileList) {
+      if (!fileList || !fileList.length) return;
+      const files = Array.from(fileList).filter(f => f && f.type && f.type.startsWith('image/'));
+      for (const file of files) {
+        if (chatImages.length >= 2) {
+          toast('Maksimal 2 gambar per pesan chat.', true);
+          break;
+        }
+        try {
+          const dataUrl = await compressImageToDataUrl(file);
+          chatImages.push(dataUrl);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+      renderChatImgThumbs();
+    }
+
+    function useChatChip(text) {
+      const inp = document.getElementById('chatInput');
+      inp.value = text;
+      inp.focus();
+    }
+
+    function formatPatchPreviewHtml(patch) {
+      if (!patch) return '';
+      const lines = [];
+      (patch.add_experience_bullets || []).forEach(e => {
+        (e.bullets || []).forEach(b => lines.push(`<div><strong>+ Pengalaman (${esc(e.company_or_id)}):</strong> ${esc(b)}</div>`));
+      });
+      (patch.add_skills || []).forEach(s => {
+        if (s.items && s.items.length) {
+          lines.push(`<div><strong>+ Skill (${esc(s.category)}):</strong> ${esc(s.items.join(', '))}</div>`);
+        }
+      });
+      (patch.add_projects || []).forEach(p => {
+        lines.push(`<div><strong>+ Proyek (${esc(p.name)}):</strong> ${esc((p.bullets || []).join(' '))}</div>`);
+      });
+      (patch.update_summaries || []).forEach(u => {
+        lines.push(`<div><strong>~ Summary (${esc(u.track)}):</strong> ${esc(u.text)}</div>`);
+      });
+      return lines.length ? `<div class="chat-patch-detail">${lines.join('')}</div>` : '';
+    }
+
+    function renderChatMessages() {
+      const box = document.getElementById('chatMessages');
+      if (!box) return;
+      box.innerHTML = chatMessages.map((m, idx) => {
+        const imgsHtml = (m.images || []).length
+          ? `<div style="display:flex; gap:6px; margin-bottom:6px;">${m.images.map(s => `<img src="${s}" style="width:68px; height:84px; object-fit:cover; border-radius:6px; border:1px solid #cbd5e1;" />`).join('')}</div>`
+          : '';
+        let patchHtml = '';
+        if (m.role === 'assistant' && m.has_patch && m.patch) {
+          const sumList = (m.patch_summary || []).map(s => `<li>${esc(s)}</li>`).join('');
+          const detailHtml = formatPatchPreviewHtml(m.patch);
+          const btnArea = m.applied
+            ? `<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                 <span class="badge score-high">Tersimpan ke Master Profile!</span>
+                 ${chatJobId ? `<button type="button" class="btn-primary btn-sm" onclick="rescoreFromChat(${chatJobId}, this)">Skor Ulang Lowongan Ini</button>` : ''}
+               </div>`
+            : `<button type="button" class="btn-success btn-sm" onclick="applyChatPatch(${idx}, this)">Terapkan ke Master Profile</button>`;
+          patchHtml = `
+            <div class="chat-patch-card">
+              <strong>USULAN UPGRADE MASTER PROFILE</strong>
+              ${sumList ? `<ul>${sumList}</ul>` : ''}
+              ${detailHtml}
+              ${btnArea}
+            </div>`;
+        }
+        return `
+          <div class="chat-row ${m.role === 'user' ? 'user' : 'assistant'}">
+            ${imgsHtml}
+            <div class="chat-bubble">${esc(m.text)}</div>
+            ${patchHtml}
+          </div>`;
+      }).join('');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendSkillChat() {
+      const inp = document.getElementById('chatInput');
+      const text = (inp.value || '').trim();
+      const imgs = chatImages.slice(0, 2);
+      if (!text && !imgs.length) return;
+
+      const btn = document.getElementById('btnSendChat');
+      const history = chatMessages
+        .filter(m => m.text && !m.pending)
+        .slice(-8)
+        .map(m => ({ role: m.role, text: m.text }));
+
+      chatMessages.push({
+        role: 'user',
+        text: text || '(Mengirim screenshot poster lowongan)',
+        images: imgs
+      });
+      chatMessages.push({
+        role: 'assistant',
+        text: 'Sedang menganalisis Master Profile & menyusun saran...',
+        pending: true
+      });
+      inp.value = '';
+      chatImages = [];
+      renderChatImgThumbs();
+      renderChatMessages();
+
+      btn.disabled = true;
+      btn.textContent = '...';
+      try {
+        const res = await api('/api/profile/chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            message: text,
+            job_id: chatJobId,
+            history,
+            images: imgs
+          })
+        });
+        chatMessages.pop();
+        chatMessages.push({
+          role: 'assistant',
+          text: res.reply || 'Selesai.',
+          has_patch: !!res.has_patch,
+          patch_summary: res.patch_summary || [],
+          patch: res.patch || null,
+          applied: false
+        });
+      } catch (e) {
+        chatMessages.pop();
+        chatMessages.push({
+          role: 'assistant',
+          text: 'Maaf, terjadi kendala: ' + e.message,
+          has_patch: false
+        });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Kirim';
+        renderChatMessages();
+      }
+    }
+
+    async function applyChatPatch(msgIdx, btn) {
+      const msg = chatMessages[msgIdx];
+      if (!msg || !msg.patch) return;
+      btn.disabled = true;
+      btn.textContent = 'Menyimpan...';
+      try {
+        const res = await api('/api/profile/apply-patch', {
+          method: 'POST',
+          body: JSON.stringify(msg.patch)
+        });
+        msg.applied = true;
+        renderChatMessages();
+        const cnt = (res.applied || []).length;
+        toast(cnt ? `Master Profile berhasil di-upgrade (${cnt} perubahan tersimpan)!` : (res.message || 'Master Profile sudah terbaru.'));
+      } catch (e) {
+        toast('Gagal menyimpan upgrade profil: ' + e.message, true);
+        btn.disabled = false;
+        btn.textContent = 'Terapkan ke Master Profile';
+      }
+    }
+
+    async function rescoreFromChat(jobId, btn) {
+      btn.disabled = true;
+      btn.textContent = 'Menghitung skor baru...';
+      try {
+        await api(`/api/jobs/${jobId}/score`, { method: 'POST' });
+        await loadJobs(true);
+        renderChatContextBar();
+        toast('Skor kecocokan diperbarui dengan Master Profile terbaru!');
+        btn.textContent = 'Skor Diperbarui!';
+      } catch (e) {
+        toast(e.message, true);
+        btn.disabled = false;
+        btn.textContent = 'Skor Ulang Lowongan Ini';
+      }
+    }
 
     function openAddModal(defaultTab = 'url') {
       document.getElementById('linkBlockedNotice').style.display = 'none';

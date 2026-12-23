@@ -59,6 +59,8 @@ async fn main() {
             "/api/profile",
             get(handlers::get_profile).post(handlers::save_profile),
         )
+        .route("/api/profile/chat", post(handlers::profile_chat))
+        .route("/api/profile/apply-patch", post(handlers::apply_profile_patch))
         .route(
             "/api/profile/photo",
             get(handlers::get_photo).post(handlers::upload_photo),

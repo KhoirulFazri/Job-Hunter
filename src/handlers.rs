@@ -4,9 +4,10 @@ use crate::fetcher::{
     fetch_from_serpapi,
 };
 use crate::gemini::{
-    extract_and_score_from_images, extract_and_score_single_job, extract_jobs_from_text,
-    extract_single_job_only, generate_tailored_content, heuristic_score_job, list_available_models,
-    sanitize_no_dashes, score_job,
+    chat_upgrade_profile, extract_and_score_from_images, extract_and_score_single_job,
+    extract_jobs_from_text, extract_single_job_only, generate_tailored_content,
+    heuristic_score_job, list_available_models, sanitize_no_dashes, score_job, ChatTurn,
+    ProfileUpgradePatch,
 };
 use crate::renderer::{build_application_package_sync, list_application_files, slugify, AppFileEntry};
 use crate::url_extract::{detect_source_from_url, fetch_and_parse_job_url, FetchJobError};
@@ -396,6 +397,326 @@ pub async fn save_profile(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct ProfileChatReq {
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub job_id: Option<u64>,
+    #[serde(default)]
+    pub history: Vec<ChatTurn>,
+    #[serde(default)]
+    pub images: Vec<String>,
+}
+
+pub async fn profile_chat(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ProfileChatReq>,
+) -> Result<Json<Value>, ApiError> {
+    if req.message.trim().is_empty() && req.images.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Ketik pesan atau lampirkan screenshot poster lowongan terlebih dahulu.",
+        ));
+    }
+    if req.images.len() > 2 {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Maksimal 2 gambar per pesan chat.",
+        ));
+    }
+
+    let profile = state
+        .store
+        .load_master_profile()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let settings = state
+        .store
+        .get_settings()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let job = match req.job_id {
+        Some(jid) => state
+            .store
+            .get_job(jid)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+        None => None,
+    };
+
+    let mut parsed_imgs = Vec::with_capacity(req.images.len());
+    for raw_img in &req.images {
+        let pair = parse_poster_image_data_url(raw_img)
+            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+        parsed_imgs.push(pair);
+    }
+
+    let msg = if req.message.trim().is_empty() {
+        "Tolong analisis poster lowongan ini dibanding Master Profile saya dan sarankan skill atau pengalaman yang bisa di-upgrade."
+    } else {
+        req.message.trim()
+    };
+
+    let res = chat_upgrade_profile(
+        &state.http,
+        &settings.gemini_api_key,
+        &settings.gemini_model,
+        &profile,
+        job.as_ref(),
+        &req.history,
+        msg,
+        &parsed_imgs,
+    )
+    .await
+    .map_err(|e| err_resp(StatusCode::BAD_GATEWAY, e))?;
+
+    Ok(Json(json!({
+        "reply": res.reply,
+        "has_patch": res.has_patch,
+        "patch_summary": res.patch_summary,
+        "patch": res.patch
+    })))
+}
+
+fn push_unique_str(arr: &mut Vec<Value>, val: &str) -> bool {
+    let clean = sanitize_no_dashes(val.trim());
+    if clean.is_empty() {
+        return false;
+    }
+    let exists = arr
+        .iter()
+        .any(|v| v.as_str().map(|s| s.trim().eq_ignore_ascii_case(&clean)).unwrap_or(false));
+    if !exists {
+        arr.push(Value::String(clean));
+        true
+    } else {
+        false
+    }
+}
+
+pub fn merge_profile_patch(profile: &mut Value, patch: &ProfileUpgradePatch) -> Vec<String> {
+    let mut applied = Vec::new();
+    let Some(root) = profile.as_object_mut() else {
+        return applied;
+    };
+
+    // 1. Add skills
+    if !patch.add_skills.is_empty() {
+        let skills_val = root
+            .entry("skills".to_string())
+            .or_insert_with(|| json!({}));
+        if let Some(skills_map) = skills_val.as_object_mut() {
+            for s in &patch.add_skills {
+                let key = slugify(&s.category).replace('-', "_");
+                if key.is_empty() {
+                    continue;
+                }
+                let arr_val = skills_map.entry(key.clone()).or_insert_with(|| json!([]));
+                if let Some(arr) = arr_val.as_array_mut() {
+                    let mut added_items = Vec::new();
+                    for item in &s.items {
+                        if push_unique_str(arr, item) {
+                            added_items.push(sanitize_no_dashes(item.trim()));
+                        }
+                    }
+                    if !added_items.is_empty() {
+                        applied.push(format!("Skill ({key}): +{}", added_items.join(", ")));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Add experience bullets / tags
+    if !patch.add_experience_bullets.is_empty() {
+        if let Some(exp_arr) = root.get_mut("experience").and_then(|v| v.as_array_mut()) {
+            for add in &patch.add_experience_bullets {
+                let target_key = add.company_or_id.trim().to_lowercase();
+                let idx = exp_arr
+                    .iter()
+                    .position(|e| {
+                        let id = e.get("id").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+                        let comp = e
+                            .get("company")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        let role = e
+                            .get("role")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_lowercase();
+                        !target_key.is_empty() && (id == target_key || comp.contains(&target_key) || target_key.contains(&comp) || role.contains(&target_key))
+                    })
+                    .or(if exp_arr.is_empty() { None } else { Some(0) });
+
+                if let Some(i) = idx {
+                    if let Some(obj) = exp_arr[i].as_object_mut() {
+                        let comp_label = obj
+                            .get("company")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Pengalaman")
+                            .to_string();
+                        let mut count = 0usize;
+                        let bullets_val = obj
+                            .entry("bullets".to_string())
+                            .or_insert_with(|| json!([]));
+                        if let Some(bullets) = bullets_val.as_array_mut() {
+                            for b in &add.bullets {
+                                if push_unique_str(bullets, b) {
+                                    count += 1;
+                                }
+                            }
+                        }
+                        if !add.tags.is_empty() {
+                            let tags_val = obj.entry("tags".to_string()).or_insert_with(|| json!([]));
+                            if let Some(tags) = tags_val.as_array_mut() {
+                                for t in &add.tags {
+                                    let _ = push_unique_str(tags, t);
+                                }
+                            }
+                        }
+                        if count > 0 {
+                            applied.push(format!("Pengalaman ({comp_label}): +{count} poin baru"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Add projects
+    if !patch.add_projects.is_empty() {
+        let proj_val = root
+            .entry("projects".to_string())
+            .or_insert_with(|| json!([]));
+        if let Some(proj_arr) = proj_val.as_array_mut() {
+            for p in &patch.add_projects {
+                let pname = sanitize_no_dashes(p.name.trim());
+                if pname.is_empty() || p.bullets.is_empty() {
+                    continue;
+                }
+                let pid = slugify(&pname).replace('-', "_");
+                let existing_pos = proj_arr.iter().position(|item| {
+                    let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    id.eq_ignore_ascii_case(&pid) || name.eq_ignore_ascii_case(&pname)
+                });
+                if let Some(pos) = existing_pos {
+                    if let Some(obj) = proj_arr[pos].as_object_mut() {
+                        let mut added_b = 0usize;
+                        if let Some(bullets) = obj.get_mut("bullets").and_then(|v| v.as_array_mut()) {
+                            for b in &p.bullets {
+                                if push_unique_str(bullets, b) {
+                                    added_b += 1;
+                                }
+                            }
+                        }
+                        if added_b > 0 {
+                            applied.push(format!("Proyek ({pname}): +{added_b} poin baru"));
+                        }
+                    }
+                } else {
+                    let clean_bullets: Vec<Value> = p
+                        .bullets
+                        .iter()
+                        .map(|b| sanitize_no_dashes(b.trim()))
+                        .filter(|b| !b.is_empty())
+                        .map(Value::String)
+                        .collect();
+                    let clean_tools: Vec<Value> = p
+                        .tools
+                        .iter()
+                        .map(|t| sanitize_no_dashes(t.trim()))
+                        .filter(|t| !t.is_empty())
+                        .map(Value::String)
+                        .collect();
+                    let clean_tags: Vec<Value> = p
+                        .tags
+                        .iter()
+                        .map(|t| sanitize_no_dashes(t.trim()))
+                        .filter(|t| !t.is_empty())
+                        .map(Value::String)
+                        .collect();
+                    proj_arr.push(json!({
+                        "id": pid,
+                        "name": pname,
+                        "period": if p.period.trim().is_empty() { "2026".to_string() } else { sanitize_no_dashes(p.period.trim()) },
+                        "tools": clean_tools,
+                        "tags": clean_tags,
+                        "bullets": clean_bullets
+                    }));
+                    applied.push(format!("Proyek baru: {pname}"));
+                }
+            }
+        }
+    }
+
+    // 4. Update summaries
+    if !patch.update_summaries.is_empty() {
+        let sum_val = root
+            .entry("summaries".to_string())
+            .or_insert_with(|| json!({}));
+        if let Some(sum_map) = sum_val.as_object_mut() {
+            for s in &patch.update_summaries {
+                let track = s.track.trim().to_lowercase();
+                let text = sanitize_no_dashes(s.text.trim());
+                if matches!(
+                    track.as_str(),
+                    "general" | "business_analyst" | "data_analyst" | "ai_ml_engineer"
+                ) && !text.is_empty()
+                {
+                    sum_map.insert(track.clone(), Value::String(text));
+                    applied.push(format!("Summary ({track}) diperbarui"));
+                }
+            }
+        }
+    }
+
+    applied
+}
+
+pub async fn apply_profile_patch(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<ProfileUpgradePatch>,
+) -> Result<Json<Value>, ApiError> {
+    if patch.is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Tidak ada perubahan profil untuk diterapkan.",
+        ));
+    }
+
+    let mut profile = state
+        .store
+        .load_master_profile()
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    let applied = merge_profile_patch(&mut profile, &patch);
+    if applied.is_empty() {
+        return Ok(Json(json!({
+            "ok": true,
+            "applied": [],
+            "message": "Semua skill/pengalaman tersebut sudah ada di Master Profile."
+        })));
+    }
+
+    state
+        .store
+        .save_master_profile(&profile)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "applied": applied,
+        "profile": profile
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1823,5 +2144,52 @@ mod tests {
         let svg = base64::engine::general_purpose::STANDARD.encode(b"<svg><script>alert(1)</script></svg>");
         assert!(parse_poster_image_data_url(&format!("data:image/svg+xml;base64,{svg}")).is_err());
         assert!(parse_poster_image_data_url(&format!("data:image/png;base64,{svg}")).is_err());
+    }
+
+    #[test]
+    fn merges_profile_patch_safely_without_clobbering_fields() {
+        let mut profile = json!({
+            "personal": { "full_name": "Test Candidate" },
+            "certificates": [{ "title": "Data Cert" }],
+            "summaries": { "ai_ml_engineer": "Old summary" },
+            "experience": [{
+                "id": "intern_ba",
+                "company": "Example Corp",
+                "role": "Intern",
+                "tags": ["business_analyst"],
+                "bullets": ["Existing bullet"]
+            }],
+            "projects": [],
+            "skills": { "programming_data_and_ai_ml": ["Python"] }
+        });
+
+        let patch = ProfileUpgradePatch {
+            add_skills: vec![crate::gemini::ProfileSkillAdd {
+                category: "programming_data_and_ai_ml".to_string(),
+                items: vec![
+                    "Python".to_string(),
+                    "LLM Knowledge Base (Gemini / NotebookLM)".to_string(),
+                ],
+            }],
+            add_experience_bullets: vec![crate::gemini::ProfileExpBulletAdd {
+                company_or_id: "intern_ba".to_string(),
+                bullets: vec!["Updated user manual docs \u{2014} for Gemini NotebookLM.".to_string()],
+                tags: vec!["llm".to_string()],
+            }],
+            add_projects: vec![],
+            update_summaries: vec![crate::gemini::ProfileSummaryPatch {
+                track: "ai_ml_engineer".to_string(),
+                text: "Updated AI summary with LLM knowledge base.".to_string(),
+            }],
+        };
+
+        let applied = merge_profile_patch(&mut profile, &patch);
+        assert_eq!(applied.len(), 3);
+        assert_eq!(profile["personal"]["full_name"], "Test Candidate");
+        assert_eq!(profile["certificates"].as_array().unwrap().len(), 1);
+        assert_eq!(profile["skills"]["programming_data_and_ai_ml"].as_array().unwrap().len(), 2);
+        let bullets = profile["experience"][0]["bullets"].as_array().unwrap();
+        assert_eq!(bullets.len(), 2);
+        assert!(!bullets[1].as_str().unwrap().contains('\u{2014}'));
     }
 }
